@@ -1,6 +1,10 @@
-//! Written by inference from launchd documentation, not verified against a
-//! real `launchctl bootstrap` — no Mac was available during development.
-//! Treat as unverified; see README's "Platform status" section.
+//! Verified on `macos-latest` GitHub Actions CI: a real `launchctl`
+//! bootstrap/enable/kickstart/bootout install, stop, start, and uninstall
+//! cycle, plus a live request through the running proxy (before and after
+//! the stop/start cycle) confirming header injection and TLS work under
+//! launchd control. Not covered: the `keychain` secret backend, multi-user
+//! sessions, and code-signing/Gatekeeper interactions — see README's
+//! "Platform status" section.
 
 use std::io::Write;
 use std::path::PathBuf;
