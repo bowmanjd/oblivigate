@@ -126,7 +126,7 @@ depending on it return `403`; other hosts keep working.
 |---|---|---|---|
 | Linux | Unix domain socket | systemd user unit (`service install`) or externally, e.g. via Home Manager | Implemented, tested |
 | macOS | Unix domain socket (expected to work unmodified) | `launchd` plist writer (`service install`) | Written, **not run on real macOS** — no Mac available during development. Treat as unverified. |
-| Windows | TCP on loopback (`127.0.0.1`), fixed default port, override with `--port` | Scheduled Task, "at log on" trigger, `InteractiveToken` logon (`service install`) | Implemented; built, tested, and manually verified end-to-end on a real Windows machine (see below) |
+| Windows | TCP on loopback (`127.0.0.1`), fixed default port, override with `--port` | Scheduled Task, "at log on" trigger, `InteractiveToken` logon (`service install`) | Implemented, tested — green on `windows-latest` CI (build, lint, full test suite) and manually verified end-to-end on a real Windows machine (see below) |
 
 Windows deliberately does not use a named pipe, despite the closer analogy
 to a Unix socket. tokio has no Windows `AF_UNIX` support
