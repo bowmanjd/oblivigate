@@ -1,6 +1,10 @@
-//! Written by inference from launchd documentation, not verified against a
-//! real `launchctl bootstrap` — no Mac was available during development.
-//! Treat as unverified; see README's "Platform status" section.
+//! Verified on `macos-latest` GitHub Actions CI: a real `launchctl`
+//! bootstrap/enable/kickstart/bootout install, stop, start, and uninstall
+//! cycle, plus a live request through the running proxy (before and after
+//! the stop/start cycle) confirming header injection and TLS work under
+//! launchd control. Not covered: the `keychain` secret backend, multi-user
+//! sessions, and code-signing/Gatekeeper interactions — see README's
+//! "Platform status" section.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -97,4 +101,48 @@ fn launchctl(args: &[&str]) -> anyhow::Result<()> {
         anyhow::bail!("launchctl {args:?} failed with {status}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plist_contents_is_well_formed_and_references_this_executable() {
+        let xml = plist_contents().unwrap();
+
+        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        assert_eq!(
+            xml.matches("<dict>").count(),
+            xml.matches("</dict>").count()
+        );
+        assert_eq!(
+            xml.matches("<array>").count(),
+            xml.matches("</array>").count()
+        );
+        assert!(xml.contains(&format!("<string>{LABEL}</string>")));
+        assert!(xml.contains("<key>RunAtLoad</key>"));
+        assert!(xml.contains("<key>KeepAlive</key>"));
+
+        let exe = std::env::current_exe().unwrap();
+        assert!(xml.contains(&exe.display().to_string()));
+        assert!(xml.contains("<string>run</string>"));
+    }
+
+    #[test]
+    fn plist_path_is_under_library_launch_agents_and_named_after_label() {
+        let path = plist_path().unwrap();
+
+        assert_eq!(path.file_name().unwrap(), format!("{LABEL}.plist").as_str());
+        assert_eq!(path.parent().unwrap().file_name().unwrap(), "LaunchAgents");
+        assert_eq!(
+            path.parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            "Library"
+        );
+    }
 }

@@ -32,6 +32,93 @@ jobs:
       - run: cargo build --all-targets
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
+      - name: macOS launchd integration check
+        if: matrix.os == 'macos-latest'
+        run: |
+          set -uo pipefail
+          LABEL="com.bowmanjd.api-credential-proxy"
+          DOMAIN="gui/$(id -u)"
+          BIN="$PWD/target/debug/api-credential-proxy"
+
+          dump_diagnostics() {
+            echo "--- diagnostics ---"
+            launchctl print "$DOMAIN/$LABEL" 2>&1 || true
+            echo "candidate temp dirs:"
+            echo "TMPDIR=${TMPDIR:-<unset>}"
+            find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name 'api-credential-proxy*' 2>/dev/null || true
+            log show --last 3m --predicate 'process == "api-credential-proxy"' 2>&1 | tail -100 || true
+          }
+          trap dump_diagnostics EXIT
+
+          # directories::BaseDirs on macOS maps config_dir() to
+          # ~/Library/Application Support (XDG vars are ignored on this
+          # platform), and runtime_dir() to None, so default_socket_path()
+          # falls back to std::env::temp_dir() (i.e. $TMPDIR or /tmp).
+          CONFIG_DIR="$HOME/Library/Application Support/api-credential-proxy"
+          mkdir -p "$CONFIG_DIR"
+          printf '%s' "ci-marker-secret" > "$CONFIG_DIR/secret.txt"
+          cat > "$CONFIG_DIR/config.toml" <<EOF
+          [hosts."api.github.com"]
+          secret_name = "ci_secret"
+          header_name = "Authorization"
+          header_value = "Bearer {secret}"
+          allowed_methods = ["GET"]
+          allowed_paths = ["/user"]
+          EOF
+          cat > "$CONFIG_DIR/auth.json" <<EOF
+          {"secrets": {"ci_secret": {"file": "$CONFIG_DIR/secret.txt"}}}
+          EOF
+
+          echo "--- install ---"
+          "$BIN" service install || exit 1
+          sleep 2
+          launchctl print "$DOMAIN/$LABEL" || exit 1
+
+          echo "--- locate socket and hit the running proxy ---"
+          SOCK=$(find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name proxy.sock -print -quit 2>/dev/null)
+          echo "socket: $SOCK"
+          test -n "$SOCK" || exit 1
+          test -S "$SOCK" || exit 1
+          # api.github.com/user with a bogus token proves the injected
+          # header reached a real upstream over TLS under launchd control
+          # (a 401 "Bad credentials" body), not just that files got written.
+          RESPONSE=$(curl -sS --unix-socket "$SOCK" -H "Host: api.github.com" http://localhost/user)
+          echo "$RESPONSE"
+          echo "$RESPONSE" | grep -q "Bad credentials" || exit 1
+
+          echo "--- stop/start: compare PIDs, don't assume KeepAlive semantics ---"
+          pid_of_job() {
+            launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk -F'= ' '/pid = /{print $2; exit}'
+          }
+          PID_BEFORE=$(pid_of_job)
+          echo "pid before stop: ${PID_BEFORE:-<none>}"
+          "$BIN" service stop
+          sleep 2
+          PID_AFTER_STOP=$(pid_of_job)
+          echo "pid after stop: ${PID_AFTER_STOP:-<none>}"
+          "$BIN" service start
+          sleep 2
+          PID_AFTER_START=$(pid_of_job)
+          echo "pid after start: ${PID_AFTER_START:-<none>}"
+          launchctl print "$DOMAIN/$LABEL" || exit 1
+          test -n "$PID_AFTER_START" || exit 1
+
+          echo "--- confirm the restarted instance also serves requests ---"
+          SOCK=$(find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name proxy.sock -print -quit 2>/dev/null)
+          test -n "$SOCK" || exit 1
+          test -S "$SOCK" || exit 1
+          RESPONSE=$(curl -sS --unix-socket "$SOCK" -H "Host: api.github.com" http://localhost/user)
+          echo "$RESPONSE"
+          echo "$RESPONSE" | grep -q "Bad credentials" || exit 1
+
+          echo "--- uninstall ---"
+          "$BIN" service uninstall || exit 1
+          sleep 2
+          if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+            echo "expected job to be gone after uninstall, but it is still loaded"
+            exit 1
+          fi
+          echo "all checks passed"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

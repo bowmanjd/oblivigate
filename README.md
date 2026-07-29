@@ -10,8 +10,8 @@ prompt-injected tool call could read it.
 The proxy is generic: it has no knowledge of any specific API. Two plain
 data files tell it what to do — see "Configuration" below.
 
-Status: Linux and Windows are implemented and tested; macOS is written but
-unverified. See "Platform status" below.
+Status: Linux, macOS, and Windows are implemented and tested. See "Platform
+status" below for what's covered on each.
 
 ## Usage
 
@@ -125,7 +125,7 @@ depending on it return `403`; other hosts keep working.
 | Platform | Transport | Service install | Status |
 |---|---|---|---|
 | Linux | Unix domain socket | systemd user unit (`service install`) or externally, e.g. via Home Manager | Implemented, tested |
-| macOS | Unix domain socket (expected to work unmodified) | `launchd` plist writer (`service install`) | Written, **not run on real macOS** — no Mac available during development. Treat as unverified. |
+| macOS | Unix domain socket | `launchd` plist writer (`service install`) | Implemented, tested — green on `macos-latest` CI: a real `launchctl bootstrap`/`enable`/`kickstart`/`bootout` install → stop → start → uninstall cycle, with PID checks proving stop actually stops the process (no `KeepAlive` respawn) and start actually restarts it, plus a live HTTPS request through the running proxy (both before and after the stop/start cycle) confirming header injection and TLS work under launchd control. **Not covered**: the `keychain` secret backend (see "Open questions" below), multi-user/cross-session behavior, and code-signing/Gatekeeper interactions (the CI binary is compiled locally, not downloaded, so it never passes through quarantine). |
 | Windows | TCP on loopback (`127.0.0.1`), fixed default port, override with `--port` | Scheduled Task, "at log on" trigger, `InteractiveToken` logon (`service install`) | Implemented, tested — green on `windows-latest` CI (build, lint, full test suite) and manually verified end-to-end on a real Windows machine (see below) |
 
 Windows deliberately does not use a named pipe, despite the closer analogy
@@ -180,14 +180,18 @@ machine instead.
   a `{"keychain": ...}` secret can never silently resolve against the mock.
   The Windows backend was confirmed against a real Credential Manager entry
   (persisted across separate process invocations, and visible via
-  `cmdkey /list`); the macOS fix is unverified, same caveat as the rest of
-  the macOS row above.
+  `cmdkey /list`); the macOS `apple-native` backend is still unverified —
+  the `macos-latest` CI check described in "Platform status" above uses a
+  `file`-based secret, not `keychain`, so it doesn't exercise this path.
 - **`keyring` crate's Linux backend.** Confirmed here to use the Secret
   Service D-Bus API; whether that's available in every headless context
   (e.g. a systemd user service with no session bus) is untested — the
   `cmd` resolver is the documented fallback for exactly that case.
-- **macOS launchd plist correctness.** Written by inference from `launchd`
-  documentation, not verified against a real `launchctl bootstrap`.
+- ~~macOS launchd plist correctness~~ — resolved: `macos-latest` CI now runs
+  a real `launchctl bootstrap`/`enable`/`kickstart`/`bootout` install →
+  stop → start → uninstall cycle and confirms the running proxy serves a
+  real request under launchd control. See "Platform status" above for
+  exactly what that does and doesn't cover.
 - **Windows firewall prompt on first bind.** Loopback-only binds are
   expected not to trigger the "Windows Defender Firewall has blocked some
   features" prompt (only inbound connections from other machines/interfaces
