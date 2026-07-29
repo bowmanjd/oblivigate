@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod proxy;
 mod transport;
 
 fn main() {
