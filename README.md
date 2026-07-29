@@ -22,6 +22,28 @@ api-credential-proxy service install|uninstall|start|stop
 Defaults: `$XDG_CONFIG_HOME/api-credential-proxy/config.toml` and
 `.../auth.json`; socket at `$XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock`.
 
+## Building
+
+```sh
+cargo build --release          # target/release/api-credential-proxy
+cargo test                     # unit tests, including a request-building
+                                # test that asserts header injection without
+                                # a network call
+
+nix build .#default            # same binary via rustPlatform.buildRustPackage
+nix flake check
+```
+
+## Consuming from another flake
+
+```nix
+inputs.api-credential-proxy.url = "github:bowmanjd/api-credential-proxy";
+```
+
+then apply `inputs.api-credential-proxy.overlays.default` in `nixpkgs.overlays`
+to get `pkgs.api-credential-proxy`, or reference
+`inputs.api-credential-proxy.packages.<system>.default` directly.
+
 ## Configuration
 
 Two files, kept separate on purpose: routing (what to inject, where) versus
@@ -101,6 +123,11 @@ depending on it return `403`; other hosts keep working.
 | Linux | Unix domain socket | systemd user unit (`service install`) or externally, e.g. via Home Manager | Implemented, tested |
 | macOS | Unix domain socket (expected to work unmodified) | `launchd` plist writer (`service install`) | Written, **not run on real macOS** — no Mac available during development. Treat as unverified. |
 | Windows | Named pipe | — | **Not implemented.** Open questions below are unresolved; no Windows code has been written rather than writing code that can't be verified. |
+
+CI (`.github/workflows/ci.yml`) builds, tests, and lints on `ubuntu-latest`
+and `macos-latest` only, for the same reason `windows-latest` isn't in the
+matrix: the crate uses Unix-only APIs (`tokio::net::UnixListener`,
+`std::os::unix::fs::PermissionsExt`) and doesn't compile on Windows yet.
 
 ## Open questions (unresolved, tracked here rather than guessed at)
 
