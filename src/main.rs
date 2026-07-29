@@ -44,8 +44,13 @@ struct RunArgs {
     #[arg(long)]
     auth: Option<PathBuf>,
     /// Unix socket path. Defaults to $XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock.
+    #[cfg(unix)]
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// TCP port on the loopback interface (127.0.0.1). Defaults to 47932.
+    #[cfg(windows)]
+    #[arg(long)]
+    port: Option<u16>,
 }
 
 #[tokio::main]
@@ -67,7 +72,6 @@ async fn main() -> anyhow::Result<()> {
 async fn run(args: RunArgs) -> anyhow::Result<()> {
     let config_path = args.config.unwrap_or_else(default_config_path);
     let auth_path = args.auth.unwrap_or_else(default_auth_path);
-    let socket_path = args.socket.unwrap_or_else(transport::default_socket_path);
 
     let state = Arc::new(ArcSwap::from_pointee(load_state(&config_path, &auth_path)?));
     let _watcher = watch_for_changes(config_path.clone(), auth_path.clone(), state.clone())?;
@@ -76,18 +80,39 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let proxy_state = ProxyState { state, client };
     let app = proxy::router(proxy_state);
 
-    let listener = transport::bind(&socket_path).await?;
-    info!(socket = %socket_path.display(), "api-credential-proxy listening");
+    #[cfg(unix)]
+    {
+        let socket_path = args.socket.unwrap_or_else(transport::default_socket_path);
+        let listener = transport::bind(&socket_path).await?;
+        info!(socket = %socket_path.display(), "api-credential-proxy listening");
 
-    let shutdown_socket_path = socket_path.clone();
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            transport::wait_for_shutdown_signal().await;
-            info!("shutdown signal received");
-        })
-        .await;
-    transport::unlink(&shutdown_socket_path);
-    result.map_err(Into::into)
+        let shutdown_socket_path = socket_path.clone();
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                transport::wait_for_shutdown_signal().await;
+                info!("shutdown signal received");
+            })
+            .await;
+        transport::unlink(&shutdown_socket_path);
+        result.map_err(Into::into)
+    }
+    #[cfg(windows)]
+    {
+        let port = args.port.unwrap_or_else(transport::default_port);
+        let listener = transport::bind(port).await?;
+        info!(port, "api-credential-proxy listening");
+
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                transport::wait_for_shutdown_signal().await;
+                info!("shutdown signal received");
+            })
+            .await;
+        // A TCP port needs no cleanup, but calling this keeps the shutdown
+        // path symmetric with the Unix branch above.
+        transport::unlink(port);
+        result.map_err(Into::into)
+    }
 }
 
 fn load_state(config_path: &Path, auth_path: &Path) -> anyhow::Result<AppState> {

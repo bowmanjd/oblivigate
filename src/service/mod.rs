@@ -2,6 +2,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 
 #[derive(clap::Subcommand, Debug, Clone, Copy)]
 pub enum Action {
@@ -13,10 +15,16 @@ pub enum Action {
     Stop,
 }
 
-/// Windows has no implementation here: whether a session-0 Windows Service
-/// can reach the interactive user's Credential Manager/DPAPI store is an
-/// open question that must be answered before writing this (see README) —
-/// it decides whether the right shape is a Service or a per-user autostart.
+/// Windows deliberately does not use a Windows Service here: a session-0
+/// Service running as a specific user account requires that account's
+/// password to be stored as an LSA secret to obtain a logon, and a Service
+/// needs admin rights to install — both work against this project's point
+/// (avoid stashing secrets, avoid needing elevation). Instead
+/// `service::windows` registers a per-user Scheduled Task ("at log on",
+/// `LogonType=InteractiveToken`), which runs with the already-established
+/// interactive logon token — identical Credential Manager/DPAPI access,
+/// no stored password, no admin rights. See `service/windows.rs` for the
+/// citation. This mirrors what a systemd *user* unit does on Linux.
 pub fn dispatch(action: Action) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -26,11 +34,15 @@ pub fn dispatch(action: Action) -> anyhow::Result<()> {
     {
         macos::dispatch(action)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::dispatch(action)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = action;
         anyhow::bail!(
-            "service management is not implemented on this platform (only Linux and macOS are supported)"
+            "service management is not implemented on this platform (only Linux, macOS, and Windows are supported)"
         );
     }
 }

@@ -10,17 +10,20 @@ prompt-injected tool call could read it.
 The proxy is generic: it has no knowledge of any specific API. Two plain
 data files tell it what to do — see "Configuration" below.
 
-Status: Linux is implemented and tested. See "Platform status" below.
+Status: Linux and Windows are implemented and tested; macOS is written but
+unverified. See "Platform status" below.
 
 ## Usage
 
 ```
-api-credential-proxy run [--config PATH] [--auth PATH]
+api-credential-proxy run [--config PATH] [--auth PATH] [--socket PATH | --port PORT]
 api-credential-proxy service install|uninstall|start|stop
 ```
 
 Defaults: `$XDG_CONFIG_HOME/api-credential-proxy/config.toml` and
-`.../auth.json`; socket at `$XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock`.
+`.../auth.json`; on Linux/macOS, socket at
+`$XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock` (`--socket` to override);
+on Windows, TCP port 39876 on `127.0.0.1` (`--port` to override).
 
 ## Building
 
@@ -107,14 +110,15 @@ depending on it return `403`; other hosts keep working.
 
 - The proxy listens on a Unix domain socket (`0700` directory, `0600`
   socket) — reachability is an OS-permission question, not a network one.
+  On Windows this is different: see "Platform status" below.
 - Any client-supplied header matching the configured `header_name` is
   stripped before the resolved value is injected, so a caller cannot
   override or spoof the injected credential.
 - Secret values are never logged. Resolver failures log the secret *name*
   only.
 - This proxy removes secrets from a client's environment; it does not
-  sandbox what a client process can otherwise do with the socket it's
-  handed. Constraining that is out of scope here.
+  sandbox what a client process can otherwise do with the socket (or, on
+  Windows, the port) it's handed. Constraining that is out of scope here.
 
 ## Platform status
 
@@ -122,39 +126,74 @@ depending on it return `403`; other hosts keep working.
 |---|---|---|---|
 | Linux | Unix domain socket | systemd user unit (`service install`) or externally, e.g. via Home Manager | Implemented, tested |
 | macOS | Unix domain socket (expected to work unmodified) | `launchd` plist writer (`service install`) | Written, **not run on real macOS** — no Mac available during development. Treat as unverified. |
-| Windows | Named pipe | — | **Not implemented.** Open questions below are unresolved; no Windows code has been written rather than writing code that can't be verified. |
+| Windows | TCP on loopback (`127.0.0.1`), fixed default port, override with `--port` | Scheduled Task, "at log on" trigger, `InteractiveToken` logon (`service install`) | Implemented; built, tested, and manually verified end-to-end on a real Windows machine (see below) |
 
-CI (`.github/workflows/ci.yml`) builds, tests, and lints on `ubuntu-latest`
-and `macos-latest` only, for the same reason `windows-latest` isn't in the
-matrix: the crate uses Unix-only APIs (`tokio::net::UnixListener`,
-`std::os::unix::fs::PermissionsExt`) and doesn't compile on Windows yet.
+Windows deliberately does not use a named pipe, despite the closer analogy
+to a Unix socket. tokio has no Windows `AF_UNIX` support
+(`tokio-rs/tokio#2201`, `tokio-rs/mio#1609`), so a real Unix-domain-socket
+transport isn't available on stable Rust either way. A named pipe with a
+custom DACL was the other option considered; it was rejected because its
+only advantage over loopback TCP — blocking a *different* locally logged-in
+OS user from connecting — isn't a property TCP loopback has on *any*
+platform (any local user can connect to a listening `127.0.0.1` port), and
+this proxy's typical deployment is a single-user machine where that
+property doesn't matter. If you run this on a genuinely shared, multi-user
+Windows machine, TCP loopback does not give you the same isolation the
+Unix-socket transport gives you on Linux/macOS.
+
+CI (`.github/workflows/ci.yml`) now builds, tests, and lints on
+`windows-latest` natively (not cross-compiled) alongside `ubuntu-latest` and
+`macos-latest`. One thing CI cannot verify: a GitHub Actions runner has no
+interactive logon, so the Scheduled Task's `InteractiveToken`-logon
+`LogonTrigger` can be created/queried/deleted there but not actually
+started under its real logon type. That path — `service install/start/stop`
+actually running and stopping the process, listening on the port, and
+serving a real request — was verified manually against a real Windows
+machine instead.
 
 ## Open questions (unresolved, tracked here rather than guessed at)
 
-- **Windows transport.** Whether `tokio`/`axum`'s `Listener` trait can be
-  implemented over `tokio::net::windows::named_pipe`, or whether the
-  `interprocess` crate is a better fit, is unresolved. No Windows transport
-  code exists yet.
-- **Named-pipe DACL.** A Windows named pipe's default ACL is more permissive
-  than a `0600` Unix socket; an explicit DACL restricting the pipe to the
-  owning user's SID would need to be set at creation. Not implemented.
-- **Windows session boundary.** Whether a session-0 Windows Service can
-  reach the interactive user's Credential Manager/DPAPI store is unknown.
-  This decides whether Windows install should be a Service or a per-user
-  autostart (Task Scheduler "at log on" / Startup-folder shortcut). Must be
-  answered before any `service` Windows support is written.
-- **TLS backend on Windows.** Whether `ring` (this crate's current rustls
-  crypto backend) cross-compiles to `x86_64-pc-windows-msvc` cleanly is
-  unverified; `aws-lc-rs` is the fallback if not.
-- **Node client's `socketPath` on Windows.** Whether `http.request({
-  socketPath })` in Node actually accepts a named-pipe path is unverified —
-  this affects client code outside this repo, not the proxy itself.
+- ~~Windows transport~~ — resolved: TCP on loopback, not a named pipe. See
+  "Platform status" above for why.
+- ~~Named-pipe DACL~~ — moot: no named pipe is used, so there's no DACL to
+  set.
+- ~~Windows session boundary~~ — resolved: a Windows Service running as a
+  specific user needs that account's password stored as an LSA secret to
+  log it on, and needs admin rights to install — both counter to this
+  project's point. A per-user Scheduled Task with `LogonType=InteractiveToken`
+  runs with the user's own already-established interactive logon token
+  instead: no stored password, no admin rights, identical Credential
+  Manager/DPAPI access. See `src/service/windows.rs` for the citations.
+- ~~TLS backend on Windows~~ — resolved: `ring` cross-compiles to
+  `x86_64-pc-windows-msvc` and works cleanly; confirmed by a real outbound
+  HTTPS request through the proxy on a real Windows machine. No `aws-lc-rs`
+  swap was needed.
+- ~~Node client's `socketPath` on Windows~~ — moot, and simpler than
+  expected: since the transport is TCP, not a named pipe, a Node client
+  only needs `http.request({ host: "127.0.0.1", port })` — no
+  named-pipe-path handling required in the other repo's skill script.
+- **`keyring` crate's per-platform backend.** `keyring` 3.x has no default
+  features; with none enabled for a given platform it silently falls back
+  to an in-memory mock store rather than failing to build. `Cargo.toml` now
+  sets `windows-native` for Windows and `apple-native` for macOS
+  (alongside the existing `sync-secret-service` + `vendored` for Linux) so
+  a `{"keychain": ...}` secret can never silently resolve against the mock.
+  The Windows backend was confirmed against a real Credential Manager entry
+  (persisted across separate process invocations, and visible via
+  `cmdkey /list`); the macOS fix is unverified, same caveat as the rest of
+  the macOS row above.
 - **`keyring` crate's Linux backend.** Confirmed here to use the Secret
   Service D-Bus API; whether that's available in every headless context
   (e.g. a systemd user service with no session bus) is untested — the
   `cmd` resolver is the documented fallback for exactly that case.
 - **macOS launchd plist correctness.** Written by inference from `launchd`
   documentation, not verified against a real `launchctl bootstrap`.
+- **Windows firewall prompt on first bind.** Loopback-only binds are
+  expected not to trigger the "Windows Defender Firewall has blocked some
+  features" prompt (only inbound connections from other machines/interfaces
+  do), and no such prompt appeared during manual testing — but this wasn't
+  verified against a clean, never-before-run-this-binary machine, only a
+  dev machine that had already run lots of other software.
 
 ## License
 

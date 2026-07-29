@@ -241,17 +241,31 @@ mod tests {
 
     #[test]
     fn resolves_cmd_secret_trimming_trailing_newline() {
-        let spec = SecretSpec::Cmd {
-            cmd: vec!["printf".to_string(), "cmd-secret\n".to_string()],
-        };
+        #[cfg(unix)]
+        let cmd = vec!["printf".to_string(), "cmd-secret\n".to_string()];
+        #[cfg(windows)]
+        let cmd = vec![
+            "cmd".to_string(),
+            "/C".to_string(),
+            "echo".to_string(),
+            "cmd-secret".to_string(),
+        ];
+        let spec = SecretSpec::Cmd { cmd };
         assert_eq!(resolve(&spec).unwrap(), "cmd-secret");
     }
 
     #[test]
     fn failing_cmd_errors_without_panicking() {
-        let spec = SecretSpec::Cmd {
-            cmd: vec!["false".to_string()],
-        };
+        #[cfg(unix)]
+        let cmd = vec!["false".to_string()];
+        #[cfg(windows)]
+        let cmd = vec![
+            "cmd".to_string(),
+            "/C".to_string(),
+            "exit".to_string(),
+            "1".to_string(),
+        ];
+        let spec = SecretSpec::Cmd { cmd };
         assert!(matches!(
             resolve(&spec),
             Err(ResolveError::CmdFailed { .. })
