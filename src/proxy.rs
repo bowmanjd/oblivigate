@@ -71,16 +71,24 @@ pub fn build_outbound_request(
     mut headers: HeaderMap,
     path_and_query: &str,
     body: Body,
-    host_header: &str,
+    trusted_host: &str,
     host_config: &HostConfig,
     header_value: &str,
 ) -> Result<Request<Body>, BuildError> {
-    let outbound_uri = build_outbound_uri(host_header, path_and_query)
-        .map_err(|e| BuildError::InvalidUri(host_header.to_string(), e))?;
+    let outbound_uri = build_outbound_uri(trusted_host, path_and_query)
+        .map_err(|e| BuildError::InvalidUri(trusted_host.to_string(), e))?;
     let header_name = HeaderName::from_bytes(host_config.header_name.as_bytes())?;
     let header_val =
         HeaderValue::from_str(header_value).map_err(|_| BuildError::InvalidHeaderValue)?;
 
+    // The client's own Host header is dropped, not just the auth header:
+    // it may carry the raw, unstripped value the caller sent (which could
+    // still contain a userinfo-confusable string), and hyper will happily
+    // forward an existing Host header unchanged rather than deriving one
+    // from the outbound URI. Letting hyper set Host from `outbound_uri`
+    // keeps what's sent on the wire consistent with where the connection
+    // actually goes.
+    headers.remove(axum::http::header::HOST);
     headers.remove(host_config.header_name.as_str());
     headers.insert(header_name, header_val);
 
@@ -111,7 +119,17 @@ pub async fn handle(State(proxy): State<ProxyState>, req: Request) -> Response {
         return (StatusCode::BAD_REQUEST, "missing Host header").into_response();
     };
 
-    let Some(host_config) = app_state.config.host(&host_header) else {
+    // The value used for the config lookup and the value used to build the
+    // outbound authority must be the exact same string. Using the raw,
+    // unstripped Host header for the outbound URI while using the
+    // port-stripped form for the lookup would let a header like
+    // "api.github.com:443@evil.com" pass the lookup (as "api.github.com")
+    // while http::Uri parses the full string as userinfo="api.github.com:443",
+    // host="evil.com" — forwarding the real secret to an attacker-chosen
+    // host. Resolving to one trusted string up front closes that gap.
+    let lookup_host = config::strip_port(&host_header).to_string();
+
+    let Some(host_config) = app_state.config.host(&lookup_host) else {
         warn!(host = %host_header, "rejecting request to unconfigured host");
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -158,7 +176,7 @@ pub async fn handle(State(proxy): State<ProxyState>, req: Request) -> Response {
         parts.headers,
         &path_and_query,
         body,
-        &host_header,
+        &lookup_host,
         host_config,
         &header_value,
     ) {
@@ -204,6 +222,83 @@ mod tests {
     fn build_outbound_uri_combines_host_and_path() {
         let uri = build_outbound_uri("api.github.com", "/repos/foo/bar?x=1").unwrap();
         assert_eq!(uri.to_string(), "https://api.github.com/repos/foo/bar?x=1");
+    }
+
+    /// Regression test for a userinfo/authority-confusion exploit: a raw
+    /// Host header like "api.github.com:443@evil.com" must never reach
+    /// build_outbound_uri directly, because http::Uri parses everything
+    /// before the last '@' as userinfo and takes "evil.com" as the host —
+    /// forwarding the real secret to an attacker-chosen destination. The
+    /// fix is that `handle` computes one trusted, already-port-stripped
+    /// string and uses it for both the config lookup and the outbound
+    /// authority. This test proves that string is safe to feed straight
+    /// into build_outbound_uri.
+    #[test]
+    fn userinfo_confusable_host_resolves_to_the_config_hostname_not_the_suffix() {
+        let config: Config = toml::from_str(
+            r#"
+            [hosts."api.github.com"]
+            secret_name = "github"
+            header_name = "Authorization"
+            header_value = "Bearer {secret}"
+            "#,
+        )
+        .unwrap();
+
+        let malicious_host_header = "api.github.com:443@evil.com";
+        let lookup_host = config::strip_port(malicious_host_header);
+        assert_eq!(lookup_host, "api.github.com");
+        assert!(config.host(lookup_host).is_some());
+
+        let uri = build_outbound_uri(lookup_host, "/").unwrap();
+        assert_eq!(uri.host(), Some("api.github.com"));
+        assert_ne!(uri.host(), Some("evil.com"));
+    }
+
+    /// The other direction of the same confusion: a Host header with the
+    /// attacker suffix *before* any colon must fail the lookup outright
+    /// (403), not partially match — it fails closed rather than forwarding
+    /// anywhere.
+    #[test]
+    fn userinfo_style_host_without_colon_fails_lookup_closed() {
+        let config: Config = toml::from_str(
+            r#"
+            [hosts."api.github.com"]
+            secret_name = "github"
+            header_name = "Authorization"
+            header_value = "Bearer {secret}"
+            "#,
+        )
+        .unwrap();
+
+        let malicious_host_header = "evil.com@api.github.com";
+        assert!(config
+            .host(config::strip_port(malicious_host_header))
+            .is_none());
+    }
+
+    #[test]
+    fn strips_client_supplied_host_header() {
+        let host_config = sample_host_config();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("api.github.com:443@evil.com"),
+        );
+
+        let req = build_outbound_request(
+            Method::GET,
+            headers,
+            "/",
+            Body::empty(),
+            "api.github.com",
+            &host_config,
+            "Bearer real-secret-token",
+        )
+        .unwrap();
+
+        assert!(req.headers().get(axum::http::header::HOST).is_none());
+        assert_eq!(req.uri().host(), Some("api.github.com"));
     }
 
     #[test]

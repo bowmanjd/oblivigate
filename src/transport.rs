@@ -16,8 +16,14 @@ use tokio::net::{UnixListener, UnixStream};
 /// not just the clean-shutdown path.
 pub async fn bind(path: &Path) -> std::io::Result<UnixListener> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        // Only chmod a directory this call creates. A caller-provided
+        // socket path directly under an existing shared directory (e.g.
+        // --socket /tmp/proxy.sock) must not have that directory's
+        // permissions tightened out from under whatever else uses it.
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)?;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
     if path.exists() {
         if UnixStream::connect(path).await.is_ok() {
@@ -75,6 +81,21 @@ mod tests {
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         let parent_meta = std::fs::metadata(sock_path.parent().unwrap()).unwrap();
         assert_eq!(parent_meta.permissions().mode() & 0o777, 0o700);
+    }
+
+    #[tokio::test]
+    async fn does_not_tighten_permissions_on_a_preexisting_parent_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        // Simulate a shared directory (like /tmp) that already exists with
+        // permissions the proxy has no business narrowing.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let sock_path = dir.path().join("proxy.sock");
+        let listener = bind(&sock_path).await.unwrap();
+        drop(listener);
+
+        let parent_meta = std::fs::metadata(dir.path()).unwrap();
+        assert_eq!(parent_meta.permissions().mode() & 0o777, 0o755);
     }
 
     #[tokio::test]
