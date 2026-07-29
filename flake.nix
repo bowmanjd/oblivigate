@@ -12,7 +12,7 @@
     in
     {
       overlays.default = final: prev: {
-        api-credential-proxy = final.callPackage ./nix/package.nix { };
+        oblivigate = final.callPackage ./nix/package.nix { };
       };
 
       packages = forEachSystem (system:
@@ -23,7 +23,7 @@
           };
         in
         {
-          default = pkgs.api-credential-proxy;
+          default = pkgs.oblivigate;
         });
 
       devShells = forEachSystem (system:

@@ -36,17 +36,17 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: |
           set -uo pipefail
-          LABEL="com.bowmanjd.api-credential-proxy"
+          LABEL="com.bowmanjd.oblivigate"
           DOMAIN="gui/$(id -u)"
-          BIN="$PWD/target/debug/api-credential-proxy"
+          BIN="$PWD/target/debug/oblivigate"
 
           dump_diagnostics() {
             echo "--- diagnostics ---"
             launchctl print "$DOMAIN/$LABEL" 2>&1 || true
             echo "candidate temp dirs:"
             echo "TMPDIR=${TMPDIR:-<unset>}"
-            find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name 'api-credential-proxy*' 2>/dev/null || true
-            log show --last 3m --predicate 'process == "api-credential-proxy"' 2>&1 | tail -100 || true
+            find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name 'oblivigate*' 2>/dev/null || true
+            log show --last 3m --predicate 'process == "oblivigate"' 2>&1 | tail -100 || true
           }
           trap dump_diagnostics EXIT
 
@@ -54,7 +54,7 @@ jobs:
           # ~/Library/Application Support (XDG vars are ignored on this
           # platform), and runtime_dir() to None, so default_socket_path()
           # falls back to std::env::temp_dir() (i.e. $TMPDIR or /tmp).
-          CONFIG_DIR="$HOME/Library/Application Support/api-credential-proxy"
+          CONFIG_DIR="$HOME/Library/Application Support/oblivigate"
           mkdir -p "$CONFIG_DIR"
           printf '%s' "ci-marker-secret" > "$CONFIG_DIR/secret.txt"
           cat > "$CONFIG_DIR/config.toml" <<EOF
@@ -151,12 +151,12 @@ jobs:
             ARM64) arch_name=arm64 ;;
             *) arch_name="${{ runner.arch }}" ;;
           esac
-          asset_name="api-credential-proxy-${os_name}-${arch_name}"
+          asset_name="oblivigate-${os_name}-${arch_name}"
           if [ "${{ runner.os }}" = "Windows" ]; then
             asset_name="${asset_name}.exe"
-            cp target/release/api-credential-proxy.exe "$asset_name"
+            cp target/release/oblivigate.exe "$asset_name"
           else
-            cp target/release/api-credential-proxy "$asset_name"
+            cp target/release/oblivigate "$asset_name"
           fi
           echo "ASSET_NAME=$asset_name" >> "$GITHUB_ENV"
       - uses: softprops/action-gh-release@v2

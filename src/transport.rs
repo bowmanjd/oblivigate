@@ -47,12 +47,12 @@ mod unix {
         let _ = std::fs::remove_file(path);
     }
 
-    /// Default socket path: `$XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock`.
+    /// Default socket path: `$XDG_RUNTIME_DIR/oblivigate/proxy.sock`.
     pub fn default_socket_path() -> PathBuf {
         let runtime_dir = directories::BaseDirs::new()
             .and_then(|dirs| dirs.runtime_dir().map(Path::to_path_buf))
             .unwrap_or_else(std::env::temp_dir);
-        runtime_dir.join("api-credential-proxy").join("proxy.sock")
+        runtime_dir.join("oblivigate").join("proxy.sock")
     }
 
     /// Resolves once both SIGTERM and SIGINT are handled; the caller unlinks

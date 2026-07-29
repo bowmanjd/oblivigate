@@ -1,7 +1,7 @@
 { lib, rustPlatform }:
 
 rustPlatform.buildRustPackage {
-  pname = "api-credential-proxy";
+  pname = "oblivigate";
   version = "0.1.0";
 
   src = lib.cleanSourceWith {
@@ -17,8 +17,8 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Local HTTP proxy that injects API credentials into outbound HTTPS requests, keyed by destination host";
-    homepage = "https://github.com/bowmanjd/api-credential-proxy";
+    homepage = "https://github.com/bowmanjd/oblivigate";
     license = lib.licenses.mit;
-    mainProgram = "api-credential-proxy";
+    mainProgram = "oblivigate";
   };
 }

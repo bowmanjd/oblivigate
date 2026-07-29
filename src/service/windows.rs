@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use super::Action;
 
-const TASK_NAME: &str = "api-credential-proxy";
+const TASK_NAME: &str = "oblivigate";
 
 pub fn dispatch(action: Action) -> anyhow::Result<()> {
     match action {

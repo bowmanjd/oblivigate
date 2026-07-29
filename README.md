@@ -1,4 +1,4 @@
-# api-credential-proxy
+# oblivigate
 
 A small local HTTP proxy that holds API credentials in memory and injects
 them into outbound HTTPS requests, keyed by destination host. Clients (e.g.
@@ -16,19 +16,19 @@ status" below for what's covered on each.
 ## Usage
 
 ```
-api-credential-proxy run [--config PATH] [--auth PATH] [--socket PATH | --port PORT]
-api-credential-proxy service install|uninstall|start|stop
+oblivigate run [--config PATH] [--auth PATH] [--socket PATH | --port PORT]
+oblivigate service install|uninstall|start|stop
 ```
 
-Defaults: `$XDG_CONFIG_HOME/api-credential-proxy/config.toml` and
+Defaults: `$XDG_CONFIG_HOME/oblivigate/config.toml` and
 `.../auth.json`; on Linux/macOS, socket at
-`$XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock` (`--socket` to override);
+`$XDG_RUNTIME_DIR/oblivigate/proxy.sock` (`--socket` to override);
 on Windows, TCP port 39876 on `127.0.0.1` (`--port` to override).
 
 ## Building
 
 ```sh
-cargo build --release          # target/release/api-credential-proxy
+cargo build --release          # target/release/oblivigate
 cargo test                     # unit tests, including a request-building
                                 # test that asserts header injection without
                                 # a network call
@@ -40,12 +40,12 @@ nix flake check
 ## Consuming from another flake
 
 ```nix
-inputs.api-credential-proxy.url = "github:bowmanjd/api-credential-proxy";
+inputs.oblivigate.url = "github:bowmanjd/oblivigate";
 ```
 
-then apply `inputs.api-credential-proxy.overlays.default` in `nixpkgs.overlays`
-to get `pkgs.api-credential-proxy`, or reference
-`inputs.api-credential-proxy.packages.<system>.default` directly.
+then apply `inputs.oblivigate.overlays.default` in `nixpkgs.overlays`
+to get `pkgs.oblivigate`, or reference
+`inputs.oblivigate.packages.<system>.default` directly.
 
 ## Configuration
 

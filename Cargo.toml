@@ -1,13 +1,13 @@
 [package]
-name = "api-credential-proxy"
+name = "oblivigate"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Local HTTP proxy that injects API credentials into outbound HTTPS requests, keyed by destination host."
-repository = "https://github.com/bowmanjd/api-credential-proxy"
+repository = "https://github.com/bowmanjd/oblivigate"
 
 [[bin]]
-name = "api-credential-proxy"
+name = "oblivigate"
 path = "src/main.rs"
 
 [dependencies]

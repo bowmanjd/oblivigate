@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use super::Action;
 
-const UNIT_NAME: &str = "api-credential-proxy.service";
+const UNIT_NAME: &str = "oblivigate.service";
 
 pub fn dispatch(action: Action) -> anyhow::Result<()> {
     match action {

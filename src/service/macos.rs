@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use super::Action;
 
-const LABEL: &str = "com.bowmanjd.api-credential-proxy";
+const LABEL: &str = "com.bowmanjd.oblivigate";
 
 pub fn dispatch(action: Action) -> anyhow::Result<()> {
     match action {

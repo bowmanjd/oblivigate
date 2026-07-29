@@ -18,7 +18,7 @@ use config::Config;
 use proxy::{AppState, ProxyState};
 
 #[derive(Parser)]
-#[command(name = "api-credential-proxy", version, about)]
+#[command(name = "oblivigate", version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -84,7 +84,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     {
         let socket_path = args.socket.unwrap_or_else(transport::default_socket_path);
         let listener = transport::bind(&socket_path).await?;
-        info!(socket = %socket_path.display(), "api-credential-proxy listening");
+        info!(socket = %socket_path.display(), "oblivigate listening");
 
         let shutdown_socket_path = socket_path.clone();
         let result = axum::serve(listener, app)
@@ -100,7 +100,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     {
         let port = args.port.unwrap_or_else(transport::default_port);
         let listener = transport::bind(port).await?;
-        info!(port, "api-credential-proxy listening");
+        info!(port, "oblivigate listening");
 
         let result = axum::serve(listener, app)
             .with_graceful_shutdown(async {
@@ -187,7 +187,7 @@ fn watch_for_changes(
 
 fn default_config_dir() -> PathBuf {
     directories::BaseDirs::new()
-        .map(|dirs| dirs.config_dir().join("api-credential-proxy"))
+        .map(|dirs| dirs.config_dir().join("oblivigate"))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
