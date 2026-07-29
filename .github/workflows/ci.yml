@@ -123,15 +123,11 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
+    permissions:
+      contents: write
     strategy:
       matrix:
-        include:
-          - os: ubuntu-latest
-            asset_name: api-credential-proxy-linux-x86_64
-          - os: macos-latest
-            asset_name: api-credential-proxy-macos-x86_64
-          - os: windows-latest
-            asset_name: api-credential-proxy-windows-x86_64.exe
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -141,11 +137,28 @@ jobs:
       - name: Package binary
         shell: bash
         run: |
+          # Named from the actual runner, not a hardcoded guess: macos-latest
+          # runners are Apple Silicon (arm64) as of this writing, and pinning
+          # "x86_64" in the matrix produced a mislabeled, non-functional
+          # asset for Intel Mac users.
+          case "${{ runner.os }}" in
+            Linux) os_name=linux ;;
+            macOS) os_name=macos ;;
+            Windows) os_name=windows ;;
+          esac
+          case "${{ runner.arch }}" in
+            X64) arch_name=x86_64 ;;
+            ARM64) arch_name=arm64 ;;
+            *) arch_name="${{ runner.arch }}" ;;
+          esac
+          asset_name="api-credential-proxy-${os_name}-${arch_name}"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cp target/release/api-credential-proxy.exe ${{ matrix.asset_name }}
+            asset_name="${asset_name}.exe"
+            cp target/release/api-credential-proxy.exe "$asset_name"
           else
-            cp target/release/api-credential-proxy ${{ matrix.asset_name }}
+            cp target/release/api-credential-proxy "$asset_name"
           fi
+          echo "ASSET_NAME=$asset_name" >> "$GITHUB_ENV"
       - uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.asset_name }}
+          files: ${{ env.ASSET_NAME }}
