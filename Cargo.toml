@@ -1,0 +1,36 @@
+[package]
+name = "api-credential-proxy"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Local HTTP proxy that injects API credentials into outbound HTTPS requests, keyed by destination host."
+repository = "https://github.com/bowmanjd/api-credential-proxy"
+
+[[bin]]
+name = "api-credential-proxy"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["http1"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring", "native-tokio", "logging"] }
+http-body-util = "0.1"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+notify = "6"
+arc-swap = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+base64 = "0.22"
+keyring = { version = "3", features = ["sync-secret-service", "vendored"] }
+anyhow = "1"
+thiserror = "1"
+directories = "5"
+
+[dev-dependencies]
+tempfile = "3"
