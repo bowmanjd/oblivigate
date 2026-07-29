@@ -103,6 +103,14 @@ jobs:
           launchctl print "$DOMAIN/$LABEL" || exit 1
           test -n "$PID_AFTER_START" || exit 1
 
+          echo "--- confirm the restarted instance also serves requests ---"
+          SOCK=$(find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name proxy.sock -print -quit 2>/dev/null)
+          test -n "$SOCK" || exit 1
+          test -S "$SOCK" || exit 1
+          RESPONSE=$(curl -sS --unix-socket "$SOCK" -H "Host: api.github.com" http://localhost/user)
+          echo "$RESPONSE"
+          echo "$RESPONSE" | grep -q "Bad credentials" || exit 1
+
           echo "--- uninstall ---"
           "$BIN" service uninstall || exit 1
           sleep 2
