@@ -23,10 +23,7 @@ pub async fn bind(path: &Path) -> std::io::Result<UnixListener> {
         if UnixStream::connect(path).await.is_ok() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AddrInUse,
-                format!(
-                    "another process is already listening on {}",
-                    path.display()
-                ),
+                format!("another process is already listening on {}", path.display()),
             ));
         }
         std::fs::remove_file(path)?;

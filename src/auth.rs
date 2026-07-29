@@ -16,9 +16,15 @@ pub struct AuthConfig {
 pub enum SecretSpec {
     /// `"env:VARNAME"` — validated at resolve time.
     EnvString(String),
-    File { file: String },
-    Cmd { cmd: Vec<String> },
-    Keychain { keychain: KeychainRef },
+    File {
+        file: String,
+    },
+    Cmd {
+        cmd: Vec<String>,
+    },
+    Keychain {
+        keychain: KeychainRef,
+    },
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -136,12 +142,10 @@ fn resolve(spec: &SecretSpec) -> Result<String, ResolveError> {
 }
 
 fn resolve_cmd(cmd: &[String]) -> Result<String, ResolveError> {
-    let (program, args) = cmd
-        .split_first()
-        .ok_or_else(|| ResolveError::CmdSpawn {
-            cmd: cmd.to_vec(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty cmd array"),
-        })?;
+    let (program, args) = cmd.split_first().ok_or_else(|| ResolveError::CmdSpawn {
+        cmd: cmd.to_vec(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty cmd array"),
+    })?;
     let output = Command::new(program)
         .args(args)
         .output()
@@ -205,7 +209,10 @@ mod tests {
     #[test]
     fn env_secret_without_prefix_is_invalid() {
         let spec = SecretSpec::EnvString("SOME_VAR".to_string());
-        assert!(matches!(resolve(&spec), Err(ResolveError::InvalidEnvSpec(_))));
+        assert!(matches!(
+            resolve(&spec),
+            Err(ResolveError::InvalidEnvSpec(_))
+        ));
     }
 
     #[test]
@@ -245,7 +252,10 @@ mod tests {
         let spec = SecretSpec::Cmd {
             cmd: vec!["false".to_string()],
         };
-        assert!(matches!(resolve(&spec), Err(ResolveError::CmdFailed { .. })));
+        assert!(matches!(
+            resolve(&spec),
+            Err(ResolveError::CmdFailed { .. })
+        ));
     }
 
     #[test]
@@ -264,7 +274,10 @@ mod tests {
         );
         let auth = AuthConfig { secrets };
         let resolved = resolve_all(&auth);
-        assert_eq!(resolved.get("good").unwrap().as_ref().unwrap(), "good-value");
+        assert_eq!(
+            resolved.get("good").unwrap().as_ref().unwrap(),
+            "good-value"
+        );
         assert!(resolved.get("bad").unwrap().is_err());
         std::env::remove_var("API_CREDENTIAL_PROXY_TEST_VAR2");
     }

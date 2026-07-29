@@ -92,7 +92,10 @@ pub fn build_outbound_request(
     Ok(req)
 }
 
-fn build_outbound_uri(host: &str, path_and_query: &str) -> Result<Uri, axum::http::uri::InvalidUri> {
+fn build_outbound_uri(
+    host: &str,
+    path_and_query: &str,
+) -> Result<Uri, axum::http::uri::InvalidUri> {
     format!("https://{host}{path_and_query}").parse()
 }
 
@@ -229,7 +232,10 @@ mod tests {
             "Bearer real-secret-token"
         );
         assert_eq!(req.headers().get("x-other").unwrap(), "keep-me");
-        assert_eq!(req.uri().to_string(), "https://api.github.com/repos/foo/bar");
+        assert_eq!(
+            req.uri().to_string(),
+            "https://api.github.com/repos/foo/bar"
+        );
     }
 
     #[test]

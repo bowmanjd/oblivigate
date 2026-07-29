@@ -79,7 +79,10 @@ impl HostConfig {
     /// Caller must reject unsafe paths (see `path_is_safe`) before calling this.
     pub fn path_allowed(&self, path: &str) -> bool {
         self.allowed_paths.is_empty()
-            || self.allowed_paths.iter().any(|p| path.starts_with(p.as_str()))
+            || self
+                .allowed_paths
+                .iter()
+                .any(|p| path.starts_with(p.as_str()))
     }
 
     pub fn resolve_header_value(&self, secret: &str) -> Result<String, TemplateError> {
@@ -217,12 +220,16 @@ allowed_paths = ["/rest/api/3/issue/"]
 
     #[test]
     fn resolves_raw_secret_template() {
-        assert_eq!(resolve_header_value("{secret}", "tok123").unwrap(), "tok123");
+        assert_eq!(
+            resolve_header_value("{secret}", "tok123").unwrap(),
+            "tok123"
+        );
     }
 
     #[test]
     fn resolves_basic_auth_template() {
-        let result = resolve_header_value("Basic {basic_auth:alice@example.com}", "s3cret").unwrap();
+        let result =
+            resolve_header_value("Basic {basic_auth:alice@example.com}", "s3cret").unwrap();
         let expected = format!(
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode("alice@example.com:s3cret")

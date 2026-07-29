@@ -55,7 +55,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
-    match cli.command.unwrap_or_else(|| Command::Run(RunArgs::default())) {
+    match cli
+        .command
+        .unwrap_or_else(|| Command::Run(RunArgs::default()))
+    {
         Command::Run(args) => run(args).await,
         Command::Service { action } => service::dispatch(action),
     }
@@ -70,10 +73,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let _watcher = watch_for_changes(config_path.clone(), auth_path.clone(), state.clone())?;
 
     let client = proxy::make_https_client();
-    let proxy_state = ProxyState {
-        state,
-        client,
-    };
+    let proxy_state = ProxyState { state, client };
     let app = proxy::router(proxy_state);
 
     let listener = transport::bind(&socket_path).await?;

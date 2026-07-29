@@ -69,7 +69,9 @@ fn unit_contents() -> anyhow::Result<String> {
 }
 
 fn systemctl(args: &[&str]) -> anyhow::Result<()> {
-    let status = std::process::Command::new("systemctl").args(args).status()?;
+    let status = std::process::Command::new("systemctl")
+        .args(args)
+        .status()?;
     if !status.success() {
         anyhow::bail!("systemctl {args:?} failed with {status}");
     }

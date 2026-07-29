@@ -26,7 +26,11 @@ fn install() -> anyhow::Result<()> {
     )?;
     let mut file = std::fs::File::create(&path)?;
     file.write_all(plist_contents()?.as_bytes())?;
-    launchctl(&["bootstrap", &format!("gui/{}", uid()?), &path.display().to_string()])?;
+    launchctl(&[
+        "bootstrap",
+        &format!("gui/{}", uid()?),
+        &path.display().to_string(),
+    ])?;
     launchctl(&["enable", &format!("gui/{}/{LABEL}", uid()?)])?;
     println!("installed {LABEL} ({})", path.display());
     Ok(())
@@ -86,7 +90,9 @@ fn uid() -> anyhow::Result<String> {
 }
 
 fn launchctl(args: &[&str]) -> anyhow::Result<()> {
-    let status = std::process::Command::new("launchctl").args(args).status()?;
+    let status = std::process::Command::new("launchctl")
+        .args(args)
+        .status()?;
     if !status.success() {
         anyhow::bail!("launchctl {args:?} failed with {status}");
     }
