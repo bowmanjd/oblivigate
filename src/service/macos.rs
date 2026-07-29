@@ -1,0 +1,94 @@
+//! Written by inference from launchd documentation, not verified against a
+//! real `launchctl bootstrap` — no Mac was available during development.
+//! Treat as unverified; see README's "Platform status" section.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use super::Action;
+
+const LABEL: &str = "com.bowmanjd.api-credential-proxy";
+
+pub fn dispatch(action: Action) -> anyhow::Result<()> {
+    match action {
+        Action::Install => install(),
+        Action::Uninstall => uninstall(),
+        Action::Start => launchctl(&["kickstart", "-k", &format!("gui/{}/{LABEL}", uid()?)]),
+        Action::Stop => launchctl(&["kill", "SIGTERM", &format!("gui/{}/{LABEL}", uid()?)]),
+    }
+}
+
+fn install() -> anyhow::Result<()> {
+    let path = plist_path()?;
+    std::fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| anyhow::anyhow!("plist path has no parent directory"))?,
+    )?;
+    let mut file = std::fs::File::create(&path)?;
+    file.write_all(plist_contents()?.as_bytes())?;
+    launchctl(&["bootstrap", &format!("gui/{}", uid()?), &path.display().to_string()])?;
+    launchctl(&["enable", &format!("gui/{}/{LABEL}", uid()?)])?;
+    println!("installed {LABEL} ({})", path.display());
+    Ok(())
+}
+
+fn uninstall() -> anyhow::Result<()> {
+    let _ = launchctl(&["bootout", &format!("gui/{}/{LABEL}", uid()?)]);
+    let path = plist_path()?;
+    if path.exists() {
+        std::fs::remove_file(&path)?;
+    }
+    println!("uninstalled {LABEL}");
+    Ok(())
+}
+
+fn plist_path() -> anyhow::Result<PathBuf> {
+    let base = directories::BaseDirs::new()
+        .ok_or_else(|| anyhow::anyhow!("could not determine home directory"))?;
+    Ok(base
+        .home_dir()
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{LABEL}.plist")))
+}
+
+fn plist_contents() -> anyhow::Result<String> {
+    let exe = std::env::current_exe()?;
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe}</string>
+        <string>run</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+</dict>
+</plist>
+"#,
+        exe = exe.display()
+    ))
+}
+
+fn uid() -> anyhow::Result<String> {
+    let output = std::process::Command::new("id").arg("-u").output()?;
+    if !output.status.success() {
+        anyhow::bail!("id -u failed");
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+fn launchctl(args: &[&str]) -> anyhow::Result<()> {
+    let status = std::process::Command::new("launchctl").args(args).status()?;
+    if !status.success() {
+        anyhow::bail!("launchctl {args:?} failed with {status}");
+    }
+    Ok(())
+}
