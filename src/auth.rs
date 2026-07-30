@@ -261,18 +261,28 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resolves_cmd_secret_with_tilde_expanded_argv() {
-        let home = std::env::var("HOME").unwrap();
-        let mut file = tempfile::NamedTempFile::new_in(&home).unwrap();
+        // Real $HOME may not exist/be writable (e.g. Nix's sandboxed build
+        // HOME=/homeless-shelter), so point HOME at a real tempdir instead
+        // of relying on the ambient environment.
+        let home_dir = tempfile::tempdir().unwrap();
+        let real_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", home_dir.path());
+
+        let mut file = tempfile::NamedTempFile::new_in(home_dir.path()).unwrap();
         file.write_all(b"tilde-secret").unwrap();
-        let path = file.path().to_string_lossy().into_owned();
-        let rest = path
-            .strip_prefix(&home)
-            .expect("tempfile path should be under $HOME for this test to be meaningful");
-        let tilde_path = format!("~{rest}");
+        let filename = file.path().file_name().unwrap().to_string_lossy();
+        let tilde_path = format!("~/{filename}");
 
         let cmd = vec!["cat".to_string(), tilde_path];
         let spec = SecretSpec::Cmd { cmd };
-        assert_eq!(resolve(&spec).unwrap(), "tilde-secret");
+        let result = resolve(&spec);
+
+        match real_home {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+
+        assert_eq!(result.unwrap(), "tilde-secret");
     }
 
     #[test]
