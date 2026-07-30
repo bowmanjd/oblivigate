@@ -37,6 +37,8 @@ The `resolve_header_value` function is worth close study: it does placeholder su
 - `impl` blocks
 - Unit tests
 
+> **Verify current idioms:** Fetch https://docs.rs/serde/latest/serde/ and https://docs.rs/thiserror/latest/thiserror/ to confirm derive macro syntax hasn't changed.
+
 ### Questions to Ask
 
 - Why separate `ConfigError` from `TemplateError`?
@@ -48,7 +50,7 @@ The `resolve_header_value` function is worth close study: it does placeholder su
 
 ## Chapter 02: Secret Resolution
 
-**File:** `src/auth.rs` — 329 lines
+**File:** `src/auth.rs` — 326 lines
 
 Secrets can come from four sources: environment variables, files, shell commands, or the OS keychain. This module defines a polymorphic `SecretSpec` enum that serde deserializes from TOML, then provides `resolve_all()` which fetches every secret — letting individual failures not crash the whole proxy.
 
@@ -64,10 +66,12 @@ The `#[serde(untagged)]` attribute on `SecretSpec` is particularly interesting �
 - Tilde expansion
 - TOML vs JSON for config files
 
+> **Verify current idioms:** The `#[serde(untagged)]` behavior and variant ordering rules are documented at https://serde.rs/enum-representations.html — fetch this to confirm current behavior.
+
 ### Questions to Ask
 
 - Why does `resolve_all` return `HashMap<String, Result<...>>` instead of filtering failures?
-- What happens if serde tries multiple `untagged` variants — does order matter?
+- What happens if serde tries multiple `untagged` variants — does order matter? (Verify at https://serde.rs/enum-representations.html)
 - Why `trim_trailing_newline` as a separate function instead of inline `.trim()`?
 - Is spawning a subprocess for secrets a security concern? How is it mitigated?
 
@@ -89,6 +93,8 @@ The most instructive part is the **userinfo confusion** security test: a malicio
 - `Request`/`Response` types
 - `into_response()`
 - `Arc<ArcSwap<T>>`
+
+> **Verify current idioms:** Axum's API changes between versions. Fetch https://docs.rs/axum/latest/axum/ to check extractor patterns, and https://docs.rs/arc-swap/latest/arc_swap/ for `ArcSwap` usage.
 
 ### Questions to Ask
 
@@ -116,6 +122,8 @@ The Unix path includes subtle correctness: detecting a *live* listener vs a stal
 - Unix permissions
 - `tokio::select!`
 
+> **Verify current idioms:** Conditional compilation is covered in https://doc.rust-lang.org/reference/conditional-compilation.html — fetch to confirm `cfg` attribute syntax. For `tokio::select!`, see https://docs.rs/tokio/latest/tokio/macro.select.html.
+
 ### Questions to Ask
 
 - Why wrap the platform modules in `mod unix { ... }` then `pub use`?
@@ -142,6 +150,8 @@ Notice how `watch_for_changes` canonicalizes symlink paths before watching — t
 - `#[tokio::main]`
 - Graceful shutdown
 
+> **Verify current idioms:** clap's derive API has evolved significantly. Fetch https://docs.rs/clap/latest/clap/_derive/index.html for current patterns. For the notify crate (file watching), see https://docs.rs/notify/latest/notify/.
+
 ### Questions to Ask
 
 - Why `ArcSwap` instead of `RwLock<Arc<T>>`?
@@ -153,7 +163,7 @@ Notice how `watch_for_changes` canonicalizes symlink paths before watching — t
 
 ## Chapter 06: Service Installation
 
-**Files:** `src/service/*.rs` — 371 lines total
+**Files:** `src/service/*.rs` — 419 lines total
 
 The `service install` subcommand writes a platform-appropriate service definition (systemd user unit, launchd plist, or Windows scheduled task) and starts it. Each platform gets its own file; `mod.rs` dispatches via `#[cfg(target_os = ...)]`.
 
@@ -173,6 +183,42 @@ The Windows path is notable: it *doesn't* use a Windows Service (which would req
 - Why does `uninstall` ignore the `disable --now` failure?
 - How would you add a new platform (e.g., FreeBSD)?
 - What are the tradeoffs of generating service files at runtime vs shipping them?
+
+---
+
+## Researching Current Rust Documentation
+
+The assistant helping you may have a knowledge cutoff predating recent Rust changes. Use these resources to verify current idioms.
+
+### CLI Commands
+
+```bash
+# Check the installed Rust version and edition
+rustc --version
+cargo --version
+
+# Check what edition this project uses
+grep edition Cargo.toml
+
+# Open local docs for all dependencies (works offline)
+cargo doc --open
+
+# Open docs for a specific crate
+cargo doc --open -p tokio
+```
+
+### Fetching Current Documentation
+
+If you have a web fetch tool, use it to pull current docs rather than relying on training data. Key URLs:
+
+| Resource | URL |
+|----------|-----|
+| Rust Book | https://doc.rust-lang.org/book/ |
+| Std Library | https://doc.rust-lang.org/std/ |
+| Cargo Book | https://doc.rust-lang.org/cargo/ |
+| Rust Reference | https://doc.rust-lang.org/reference/ |
+
+For crates, use `https://docs.rs/CRATE_NAME/latest/CRATE_NAME/` (e.g., `https://docs.rs/tokio/latest/tokio/`).
 
 ---
 
