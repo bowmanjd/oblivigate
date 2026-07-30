@@ -65,6 +65,17 @@ fn uninstall() -> anyhow::Result<()> {
 /// created — unlike the systemd unit / launchd plist, there's no
 /// persistent definition file to keep around afterward, so this is written
 /// to a temp file only for the duration of `schtasks /Create /XML`.
+///
+/// The `<Exec>` action has no native environment-variable element (unlike
+/// systemd's `Environment=` or launchd's `EnvironmentVariables`), so
+/// `RUST_LOG=info` is set via a `cmd.exe /C set VAR=val && ...` wrapper
+/// instead — the standard Task Scheduler workaround for this. The command
+/// deliberately does not start with a quote character, to sidestep
+/// cmd.exe's outer-quote-stripping quirk (`cmd /C "..."` strips exactly one
+/// leading/trailing quote pair only when the whole string starts with one).
+/// UNVERIFIED against a real Windows machine — no test in this file
+/// exercises `task_xml()`, and this repo has no live Windows environment
+/// to confirm the wrapper behaves as expected under a LogonTrigger.
 fn task_xml() -> anyhow::Result<String> {
     let exe = std::env::current_exe()?;
     let user = current_user()?;
@@ -102,8 +113,8 @@ fn task_xml() -> anyhow::Result<String> {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>{exe}</Command>
-      <Arguments>run</Arguments>
+      <Command>cmd.exe</Command>
+      <Arguments>/C set RUST_LOG=info &amp;&amp; "{exe}" run</Arguments>
     </Exec>
   </Actions>
 </Task>

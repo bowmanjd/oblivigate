@@ -59,6 +59,7 @@ fn unit_contents() -> anyhow::Result<String> {
          \n\
          [Service]\n\
          ExecStart={} run\n\
+         Environment=RUST_LOG=info\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          \n\

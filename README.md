@@ -90,6 +90,19 @@ helpdesk = { keychain = { service = "oblivigate", account = "helpdesk" } }
 | `{ cmd = ["exe", "arg", ...] }` | run (argv array, no shell), capture stdout, trim trailing newline |
 | `{ keychain = { service = "...", account = "..." } }` | OS credential store via the `keyring` crate |
 
+`file` and `cmd` both expand a leading `~/` in their paths (including
+`cmd`'s argv elements) to `$HOME`, so an `auth.toml` referencing
+`~/secrets/foo.enc.txt` stays portable across machines with
+different home directories — no per-machine path duplication needed.
+
+**A `cmd` resolver's success is judged solely by its exit code.** If the
+underlying operation can fail in a way that still exits `0` (e.g. a
+decryption helper that produces empty output on failure without itself
+failing), oblivigate has no way to detect that and will treat the empty
+output as a valid — but wrong — secret, silently sending it to the
+upstream host instead of failing closed with `403`. Resolver scripts
+must propagate the real exit code of whatever they shell out to.
+
 Seeding a `keychain` entry is a manual, one-time, out-of-band step per
 machine (this tool never writes secrets, only reads them):
 
@@ -100,7 +113,10 @@ secret-tool store --label="oblivigate helpdesk" service oblivigate account helpd
 ```
 
 Both files are re-read on change (a filesystem watch triggers an atomic
-swap) — no restart needed. If a secret's resolver fails, only the hosts
+swap) — no restart needed, including when `config.toml`/`auth.toml` are
+symlinks (e.g. Home Manager's `mkOutOfStoreSymlink`): the watcher resolves
+to the real underlying file and directory rather than the symlink's own,
+otherwise-inert, directory. If a secret's resolver fails, only the hosts
 depending on it return `403`; other hosts keep working.
 
 ## Security model

@@ -78,6 +78,11 @@ fn plist_contents() -> anyhow::Result<String> {
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>RUST_LOG</key>
+        <string>info</string>
+    </dict>
 </dict>
 </plist>
 "#,
@@ -123,6 +128,8 @@ mod tests {
         assert!(xml.contains(&format!("<string>{LABEL}</string>")));
         assert!(xml.contains("<key>RunAtLoad</key>"));
         assert!(xml.contains("<key>KeepAlive</key>"));
+        assert!(xml.contains("<key>RUST_LOG</key>"));
+        assert!(xml.contains("<string>info</string>"));
 
         let exe = std::env::current_exe().unwrap();
         assert!(xml.contains(&exe.display().to_string()));
