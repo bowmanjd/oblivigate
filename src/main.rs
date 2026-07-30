@@ -133,16 +133,31 @@ fn load_state(config_path: &Path, auth_path: &Path) -> anyhow::Result<AppState> 
     Ok(AppState { config, secrets })
 }
 
+/// Resolves a config/auth path to the file that actually holds its bytes,
+/// so a `mkOutOfStoreSymlink`-style indirection (Home Manager's pattern:
+/// `~/.config/oblivigate/config.toml` is a symlink to a file living
+/// elsewhere entirely, e.g. inside a dotfiles repo) is watched at its real
+/// location rather than at the symlink's own directory, which never sees an
+/// edit to the symlink's target. Falls back to the given path if it doesn't
+/// exist yet (canonicalize requires the path to exist) or isn't a symlink.
+fn canonical_or_given(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Watches the parent directories of `config_path` and `auth_path` (not the
-/// files themselves) so an editor's atomic replace, or a symlink target
-/// changing underneath a `mkOutOfStoreSymlink`-style path, still triggers a
-/// reload — a watch on the file's inode would miss exactly those cases. The
-/// returned watcher must be kept alive for the reload to keep firing.
+/// files themselves) so an editor's atomic replace still triggers a
+/// reload — a watch on the file's inode would miss that case. Both paths
+/// are canonicalized first (see `canonical_or_given`) so a symlink target
+/// changing is watched at its real directory. The returned watcher must be
+/// kept alive for the reload to keep firing.
 fn watch_for_changes(
     config_path: PathBuf,
     auth_path: PathBuf,
     state: Arc<ArcSwap<AppState>>,
 ) -> anyhow::Result<notify::RecommendedWatcher> {
+    let config_path = canonical_or_given(&config_path);
+    let auth_path = canonical_or_given(&auth_path);
+
     let dirs_to_watch: Vec<PathBuf> = [&config_path, &auth_path]
         .iter()
         .filter_map(|p| p.parent().map(Path::to_path_buf))
