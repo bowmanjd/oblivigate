@@ -146,8 +146,9 @@ fn resolve_cmd(cmd: &[String]) -> Result<String, ResolveError> {
         cmd: cmd.to_vec(),
         source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty cmd array"),
     })?;
+    let expanded_args: Vec<PathBuf> = args.iter().map(|a| expand_tilde(a)).collect();
     let output = Command::new(program)
-        .args(args)
+        .args(&expanded_args)
         .output()
         .map_err(|source| ResolveError::CmdSpawn {
             cmd: cmd.to_vec(),
@@ -252,6 +253,26 @@ mod tests {
         ];
         let spec = SecretSpec::Cmd { cmd };
         assert_eq!(resolve(&spec).unwrap(), "cmd-secret");
+    }
+
+    // Tilde expansion in cmd argv is a `~/`-path convention, so this only
+    // applies (and is only tested) on Unix; expand_tilde() is a no-op on
+    // Windows regardless, same as the existing `File` resolver.
+    #[cfg(unix)]
+    #[test]
+    fn resolves_cmd_secret_with_tilde_expanded_argv() {
+        let home = std::env::var("HOME").unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(&home).unwrap();
+        file.write_all(b"tilde-secret").unwrap();
+        let path = file.path().to_string_lossy().into_owned();
+        let rest = path
+            .strip_prefix(&home)
+            .expect("tempfile path should be under $HOME for this test to be meaningful");
+        let tilde_path = format!("~{rest}");
+
+        let cmd = vec!["cat".to_string(), tilde_path];
+        let spec = SecretSpec::Cmd { cmd };
+        assert_eq!(resolve(&spec).unwrap(), "tilde-secret");
     }
 
     #[test]
