@@ -37,10 +37,10 @@ enum Command {
 
 #[derive(Args, Default)]
 struct RunArgs {
-    /// Path to config.toml. Defaults to $XDG_CONFIG_HOME/api-credential-proxy/config.toml.
+    /// Path to config.toml. Defaults to $XDG_CONFIG_HOME/oblivigate/config.toml.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Path to auth.json. Defaults to $XDG_CONFIG_HOME/api-credential-proxy/auth.json.
+    /// Path to auth.toml. Defaults to $XDG_CONFIG_HOME/oblivigate/auth.toml.
     #[arg(long)]
     auth: Option<PathBuf>,
     /// Unix socket path. Defaults to $XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock.
@@ -211,5 +211,5 @@ fn default_config_path() -> PathBuf {
 }
 
 fn default_auth_path() -> PathBuf {
-    default_config_dir().join("auth.json")
+    default_config_dir().join("auth.toml")
 }

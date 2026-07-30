@@ -777,7 +777,6 @@ dependencies = [
  "keyring",
  "notify",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

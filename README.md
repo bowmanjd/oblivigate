@@ -21,7 +21,7 @@ oblivigate service install|uninstall|start|stop
 ```
 
 Defaults: `$XDG_CONFIG_HOME/oblivigate/config.toml` and
-`.../auth.json`; on Linux/macOS, socket at
+`.../auth.toml`; on Linux/macOS, socket at
 `$XDG_RUNTIME_DIR/oblivigate/proxy.sock` (`--socket` to override);
 on Windows, TCP port 39876 on `127.0.0.1` (`--port` to override).
 
@@ -70,28 +70,25 @@ allowed_paths = ["/repos/"]
 by literal prefix; any request path containing `..` or a `%2e` sequence is
 rejected outright rather than normalized.
 
-### `auth.json` — secret resolution
+### `auth.toml` — secret resolution
 
 Contains no secret material, only instructions for obtaining it. Safe to
 commit in plaintext.
 
-```json
-{
-  "secrets": {
-    "github": { "cmd": ["decrypt-secret", "/path/to/github.enc.txt"] },
-    "test_secret": "env:TEST_SECRET",
-    "other": { "file": "/path/to/plaintext" },
-    "helpdesk": { "keychain": { "service": "api-credential-proxy", "account": "helpdesk" } }
-  }
-}
+```toml
+[secrets]
+github = { cmd = ["decrypt-secret", "/path/to/github.enc.txt"] }
+test_secret = "env:TEST_SECRET"
+other = { file = "/path/to/plaintext" }
+helpdesk = { keychain = { service = "oblivigate", account = "helpdesk" } }
 ```
 
 | Form | Meaning |
 |---|---|
 | `"env:VARNAME"` | read from the proxy process's own environment |
-| `{"file": "/abs/path"}` | read file contents verbatim, trim trailing newline |
-| `{"cmd": ["exe", "arg", ...]}` | run (argv array, no shell), capture stdout, trim trailing newline |
-| `{"keychain": {"service": "...", "account": "..."}}` | OS credential store via the `keyring` crate |
+| `{ file = "/abs/path" }` | read file contents verbatim, trim trailing newline |
+| `{ cmd = ["exe", "arg", ...] }` | run (argv array, no shell), capture stdout, trim trailing newline |
+| `{ keychain = { service = "...", account = "..." } }` | OS credential store via the `keyring` crate |
 
 Seeding a `keychain` entry is a manual, one-time, out-of-band step per
 machine (this tool never writes secrets, only reads them):
@@ -99,7 +96,7 @@ machine (this tool never writes secrets, only reads them):
 ```sh
 # example: seed the Linux Secret Service backend with the `keyring` crate's
 # CLI, or via secret-tool:
-secret-tool store --label="api-credential-proxy helpdesk" service api-credential-proxy account helpdesk
+secret-tool store --label="oblivigate helpdesk" service oblivigate account helpdesk
 ```
 
 Both files are re-read on change (a filesystem watch triggers an atomic

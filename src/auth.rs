@@ -45,7 +45,7 @@ pub enum AuthConfigError {
     Parse {
         path: String,
         #[source]
-        source: serde_json::Error,
+        source: toml::de::Error,
     },
 }
 
@@ -94,8 +94,8 @@ impl AuthConfig {
         })
     }
 
-    pub fn parse(text: &str) -> Result<AuthConfig, serde_json::Error> {
-        serde_json::from_str(text)
+    pub fn parse(text: &str) -> Result<AuthConfig, toml::de::Error> {
+        toml::from_str(text)
     }
 }
 
@@ -185,17 +185,14 @@ mod tests {
 
     #[test]
     fn parses_mixed_secret_forms() {
-        let json = r#"
-        {
-          "secrets": {
-            "a": { "cmd": ["printf", "hi"] },
-            "b": "env:SOME_VAR",
-            "c": { "file": "/tmp/x" },
-            "d": { "keychain": { "service": "svc", "account": "acct" } }
-          }
-        }
+        let toml = r#"
+        [secrets]
+        a = { cmd = ["printf", "hi"] }
+        b = "env:SOME_VAR"
+        c = { file = "/tmp/x" }
+        d = { keychain = { service = "svc", account = "acct" } }
         "#;
-        let auth = AuthConfig::parse(json).unwrap();
+        let auth = AuthConfig::parse(toml).unwrap();
         assert_eq!(auth.secrets.len(), 4);
     }
 

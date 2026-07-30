@@ -65,8 +65,9 @@ jobs:
           allowed_methods = ["GET"]
           allowed_paths = ["/user"]
           EOF
-          cat > "$CONFIG_DIR/auth.json" <<EOF
-          {"secrets": {"ci_secret": {"file": "$CONFIG_DIR/secret.txt"}}}
+          cat > "$CONFIG_DIR/auth.toml" <<EOF
+          [secrets]
+          ci_secret = { file = "$CONFIG_DIR/secret.txt" }
           EOF
 
           echo "--- install ---"
