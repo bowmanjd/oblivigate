@@ -185,10 +185,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock_path = dir.path().join("proxy.sock");
 
-        // Simulate an unclean shutdown: bind, then drop the listener
-        // without unlinking, leaving a stale socket file behind.
-        let listener = bind(&sock_path).await.unwrap();
-        drop(listener);
+        // Simulate an unclean shutdown: leave a socket file behind with
+        // nothing listening on it. A datagram socket is used rather than a
+        // dropped listener because a child process spawned by a parallel
+        // test can briefly inherit a listener's fd and accept the probe.
+        let stale = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
+        drop(stale);
         assert!(sock_path.exists());
 
         // A fresh bind should detect the stale file (connect fails) and
