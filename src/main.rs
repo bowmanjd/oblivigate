@@ -1,5 +1,7 @@
 mod auth;
 mod config;
+#[cfg(unix)]
+mod forward;
 mod proxy;
 mod service;
 mod transport;
@@ -47,6 +49,11 @@ struct RunArgs {
     #[cfg(unix)]
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Also run an HTTPS forward proxy on this loopback port, for programs
+    /// that cannot use the socket. Off unless given.
+    #[cfg(unix)]
+    #[arg(long)]
+    proxy_port: Option<u16>,
     /// TCP port on the loopback interface (127.0.0.1). Defaults to 47932.
     #[cfg(windows)]
     #[arg(long)]
@@ -74,15 +81,60 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let auth_path = args.auth.unwrap_or_else(default_auth_path);
 
     let state = Arc::new(ArcSwap::from_pointee(load_state(&config_path, &auth_path)?));
-    let _watcher = watch_for_changes(config_path.clone(), auth_path.clone(), state.clone())?;
 
     let client = proxy::make_https_client();
-    let proxy_state = ProxyState { state, client };
+    let proxy_state = ProxyState {
+        state: state.clone(),
+        client,
+    };
+
+    #[cfg(unix)]
+    let socket_path = args.socket.unwrap_or_else(transport::default_socket_path);
+    #[cfg(unix)]
+    let client_files = match args.proxy_port {
+        Some(port) => {
+            // The CA key sits beside config.toml; clients get files beside the socket.
+            let ca_dir = config_path.parent().unwrap_or(Path::new("."));
+            let ca = Arc::new(forward::Ca::load_or_create(ca_dir)?);
+            let token = forward::new_token();
+            let listener = forward::bind(port).await?;
+            let files = Arc::new(forward::ClientFiles {
+                dir: socket_path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default(),
+                port,
+                token: token.clone(),
+            });
+            files.write(&state.load().config, &ca.pem)?;
+            info!(port, "oblivigate forward proxy listening");
+            tokio::spawn(forward::serve(listener, proxy_state.clone(), ca.clone(), token));
+            Some((files, ca))
+        }
+        None => None,
+    };
+    #[cfg(unix)]
+    let on_reload: Box<dyn Fn(&AppState) + Send> = match client_files.clone() {
+        Some((files, ca)) => Box::new(move |s: &AppState| {
+            if let Err(error) = files.write(&s.config, &ca.pem) {
+                error!(%error, "failed to rewrite proxy client files");
+            }
+        }),
+        None => Box::new(|_: &AppState| {}),
+    };
+    #[cfg(windows)]
+    let on_reload: Box<dyn Fn(&AppState) + Send> = Box::new(|_: &AppState| {});
+
+    let _watcher = watch_for_changes(
+        config_path.clone(),
+        auth_path.clone(),
+        state.clone(),
+        on_reload,
+    )?;
     let app = proxy::router(proxy_state);
 
     #[cfg(unix)]
     {
-        let socket_path = args.socket.unwrap_or_else(transport::default_socket_path);
         let listener = transport::bind(&socket_path).await?;
         info!(socket = %socket_path.display(), "oblivigate listening");
 
@@ -94,6 +146,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             })
             .await;
         transport::unlink(&shutdown_socket_path);
+        if let Some((files, _)) = &client_files {
+            files.remove();
+        }
         result.map_err(Into::into)
     }
     #[cfg(windows)]
@@ -154,6 +209,7 @@ fn watch_for_changes(
     config_path: PathBuf,
     auth_path: PathBuf,
     state: Arc<ArcSwap<AppState>>,
+    on_reload: Box<dyn Fn(&AppState) + Send>,
 ) -> anyhow::Result<notify::RecommendedWatcher> {
     let config_path = canonical_or_given(&config_path);
     let auth_path = canonical_or_given(&auth_path);
@@ -186,6 +242,7 @@ fn watch_for_changes(
         match load_state(&config_path, &auth_path) {
             Ok(new_state) => {
                 info!("config or auth file changed; reloaded");
+                on_reload(&new_state);
                 state.store(Arc::new(new_state));
             }
             Err(error) => {

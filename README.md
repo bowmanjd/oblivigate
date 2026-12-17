@@ -16,7 +16,7 @@ status" below for what's covered on each.
 ## Usage
 
 ```
-oblivigate run [--config PATH] [--auth PATH] [--socket PATH | --port PORT]
+oblivigate run [--config PATH] [--auth PATH] [--socket PATH [--proxy-port PORT] | --port PORT]
 oblivigate service install|uninstall|start|stop
 ```
 
@@ -24,6 +24,28 @@ Defaults: `$XDG_CONFIG_HOME/oblivigate/config.toml` and
 `.../auth.toml`; on Linux/macOS, socket at
 `$XDG_RUNTIME_DIR/oblivigate/proxy.sock` (`--socket` to override);
 on Windows, TCP port 39876 on `127.0.0.1` (`--port` to override).
+
+## Forward proxy for third-party programs (Linux/macOS)
+
+The socket suits clients written for it. A third-party CLI that opens TLS to
+a fixed `https://` host itself cannot use it, and its header cannot be
+changed without decrypting the connection. For those, `--proxy-port PORT`
+also runs an HTTPS forward proxy on `127.0.0.1:PORT`:
+
+- `CONNECT` to a host in `config.toml` (port 443) is decrypted with a
+  certificate signed by a local CA, and the request inside goes through the
+  same route rules as the socket. `CONNECT` to any other host is a blind
+  tunnel, never decrypted.
+- The CA is made on first start beside `config.toml` (`ca.key`, `0600`, and
+  `ca.pem`) and kept across restarts. Clients must trust `ca.pem`.
+- Clients must send the proxy token, because any local account can reach a
+  TCP port. It is regenerated at each start.
+- Beside the socket, oblivigate writes `ca.pem` and `proxy.env` (`0600`): the
+  variables a client needs (`HTTPS_PROXY` with the token,
+  `NODE_USE_ENV_PROXY=1`, `NO_PROXY`) plus a dummy value for each route's
+  `placeholder_env`. A launcher sources `proxy.env` and adds `ca.pem` to the
+  client's trust store. `proxy.env` is rewritten on config reload and removed
+  at shutdown.
 
 ## Building
 
@@ -65,6 +87,10 @@ allowed_paths = ["/repos/"]
 
 `header_value` templates: `{secret}` (raw), `Bearer {secret}`, or
 `Basic {basic_auth:<user>}` (base64 of `user:secret`).
+
+`placeholder_env` (optional) names a variable a client refuses to run
+without, such as `EXAMPLE_API_KEY`; forward-proxy clients get a dummy
+value for it in `proxy.env`.
 
 `allowed_methods` / `allowed_paths` empty or absent means "all". Paths match
 by literal prefix; any request path containing `..` or a `%2e` sequence is
@@ -124,6 +150,10 @@ depending on it return `403`; other hosts keep working.
 - The proxy listens on a Unix domain socket (`0700` directory, `0600`
   socket) — reachability is an OS-permission question, not a network one.
   On Windows this is different: see "Platform status" below.
+- The optional forward proxy is a loopback TCP port, reachable by any local
+  account, so it requires a per-start token. Its CA key never leaves the
+  config directory; a client that trusts `ca.pem` trusts oblivigate to
+  impersonate the configured hosts, and only those are ever decrypted.
 - Any client-supplied header matching the configured `header_name` is
   stripped before the resolved value is injected, so a caller cannot
   override or spoof the injected credential.

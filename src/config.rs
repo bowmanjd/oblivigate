@@ -20,6 +20,11 @@ pub struct HostConfig {
     pub allowed_methods: Vec<String>,
     #[serde(default)]
     pub allowed_paths: Vec<String>,
+    /// An environment variable the client insists on having (e.g. a CLI that
+    /// refuses to start without its API key). Proxy clients get a dummy value;
+    /// the real one is injected here.
+    #[serde(default)]
+    pub placeholder_env: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -173,6 +178,7 @@ allowed_paths = ["/rest/api/3/issue/"]
             header_value: "{secret}".into(),
             allowed_methods: vec![],
             allowed_paths: vec![],
+            placeholder_env: None,
         };
         assert!(host.method_allowed("POST"));
         assert!(host.method_allowed("get"));
