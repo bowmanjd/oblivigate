@@ -17,6 +17,8 @@ status" below for what's covered on each.
 
 ```
 oblivigate run [--config PATH] [--auth PATH] [--socket PATH [--proxy-port PORT] | --port PORT]
+oblivigate token [--config PATH] [--grants g1,-g2] [--project DIR] [--profile NAME] [--ttl 7d]
+oblivigate rotate-session-key [--config PATH]
 oblivigate service install|uninstall|start|stop
 ```
 
@@ -38,14 +40,15 @@ also runs an HTTPS forward proxy on `127.0.0.1:PORT`:
   tunnel, never decrypted.
 - The CA is made on first start beside `config.toml` (`ca.key`, `0600`, and
   `ca.pem`) and kept across restarts. Clients must trust `ca.pem`.
-- Clients must send the proxy token, because any local account can reach a
-  TCP port. It is regenerated at each start.
-- Beside the socket, oblivigate writes `ca.pem` and `proxy.env` (`0600`): the
-  variables a client needs (`HTTPS_PROXY` with the token,
-  `NODE_USE_ENV_PROXY=1`, `NO_PROXY`) plus a dummy value for each route's
-  `placeholder_env`. A launcher sources `proxy.env` and adds `ca.pem` to the
-  client's trust store. `proxy.env` is rewritten on config reload and removed
-  at shutdown.
+- Clients must send a signed session token (minted by `oblivigate token`) as
+  the `Proxy-Authorization` password, because any local account can reach a
+  TCP port. Socket clients send the same token in `X-Oblivigate-Token`.
+- Beside the socket, oblivigate writes `ca.pem` and `proxy.env` (`0600`):
+  `OBLIVIGATE_PROXY_PORT`, `NODE_USE_ENV_PROXY=1`, `NO_PROXY`, and a dummy
+  value for each host's `placeholder_env`. A launcher reads the port, builds
+  `HTTPS_PROXY=http://oblivigate:<token>@127.0.0.1:<port>` from the session
+  token, and adds `ca.pem` to the client's trust store. `proxy.env` is
+  rewritten on config reload and removed at shutdown.
 
 ## Building
 
@@ -74,15 +77,22 @@ to get `pkgs.oblivigate`, or reference
 Two files, kept separate on purpose: routing (what to inject, where) versus
 resolution (how to obtain the plaintext on this machine).
 
-### `config.toml` — routing
+### `config.toml` — hosts and grants
+
+Host entries declare how to authenticate; named grants declare which hosts,
+methods, paths, and optional MCP tools a session may call:
 
 ```toml
+default_grants = ["github.read"]
+anonymous_grants = []
+
 [hosts."api.github.com"]
 secret_name = "github"
 header_name = "Authorization"
 header_value = "Bearer {secret}"
-allowed_methods = ["GET"]
-allowed_paths = ["/repos/"]
+
+[grants."github.read"]
+rules = [{ host = "api.github.com", methods = ["GET"], paths = ["/repos/"] }]
 ```
 
 `header_value` templates: `{secret}` (raw), `Bearer {secret}`, or
@@ -92,9 +102,17 @@ allowed_paths = ["/repos/"]
 without, such as `EXAMPLE_API_KEY`; forward-proxy clients get a dummy
 value for it in `proxy.env`.
 
-`allowed_methods` / `allowed_paths` empty or absent means "all". Paths match
-by literal prefix; any request path containing `..` or a `%2e` sequence is
-rejected outright rather than normalized.
+Every rule must list `methods` (use `["*"]` for all methods). `paths` may be
+omitted to allow any path on that host. Paths match by literal prefix; any
+request path containing `..` or a `%2e` sequence is rejected outright rather
+than normalized. A rule may also set `mcp_tools` (supporting a trailing `*`
+prefix wildcard) to restrict JSON-RPC `tools/call` requests on POST.
+
+`oblivigate token` mints an HMAC-SHA256 capability token (`ogt1.<payload>.<mac>`)
+signed with `session.key` (32 random bytes, mode `0600`, beside `config.toml`).
+A reserved host, `oblivigate.internal`, answers `GET /session` with the caller's
+active grants and rules. Run `oblivigate rotate-session-key` to revoke all live
+tokens and restart the service.
 
 ### `auth.toml` — secret resolution
 

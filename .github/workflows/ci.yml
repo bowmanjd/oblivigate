@@ -58,12 +58,15 @@ jobs:
           mkdir -p "$CONFIG_DIR"
           printf '%s' "ci-marker-secret" > "$CONFIG_DIR/secret.txt"
           cat > "$CONFIG_DIR/config.toml" <<EOF
+          default_grants = ["gh.user"]
+
           [hosts."api.github.com"]
           secret_name = "ci_secret"
           header_name = "Authorization"
           header_value = "Bearer {secret}"
-          allowed_methods = ["GET"]
-          allowed_paths = ["/user"]
+
+          [grants."gh.user"]
+          rules = [{ host = "api.github.com", methods = ["GET"], paths = ["/user"] }]
           EOF
           cat > "$CONFIG_DIR/auth.toml" <<EOF
           [secrets]
@@ -75,7 +78,9 @@ jobs:
           sleep 2
           launchctl print "$DOMAIN/$LABEL" || exit 1
 
-          echo "--- locate socket and hit the running proxy ---"
+          echo "--- mint session token and hit the running proxy ---"
+          eval "$("$BIN" token)"
+          test -n "$OBLIVIGATE_TOKEN" || exit 1
           SOCK=$(find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name proxy.sock -print -quit 2>/dev/null)
           echo "socket: $SOCK"
           test -n "$SOCK" || exit 1
@@ -83,7 +88,7 @@ jobs:
           # api.github.com/user with a bogus token proves the injected
           # header reached a real upstream over TLS under launchd control
           # (a 401 "Bad credentials" body), not just that files got written.
-          RESPONSE=$(curl -sS --unix-socket "$SOCK" -H "Host: api.github.com" http://localhost/user)
+          RESPONSE=$(curl -sS --unix-socket "$SOCK" -H "Host: api.github.com" -H "X-Oblivigate-Token: $OBLIVIGATE_TOKEN" http://localhost/user)
           echo "$RESPONSE"
           echo "$RESPONSE" | grep -q "Bad credentials" || exit 1
 
@@ -104,11 +109,11 @@ jobs:
           launchctl print "$DOMAIN/$LABEL" || exit 1
           test -n "$PID_AFTER_START" || exit 1
 
-          echo "--- confirm the restarted instance also serves requests ---"
+          echo "--- confirm the restarted instance accepts the same session token ---"
           SOCK=$(find "${TMPDIR:-/tmp}" /tmp -maxdepth 3 -name proxy.sock -print -quit 2>/dev/null)
           test -n "$SOCK" || exit 1
           test -S "$SOCK" || exit 1
-          RESPONSE=$(curl -sS --unix-socket "$SOCK" -H "Host: api.github.com" http://localhost/user)
+          RESPONSE=$(curl -sS --unix-socket "$SOCK" -H "Host: api.github.com" -H "X-Oblivigate-Token: $OBLIVIGATE_TOKEN" http://localhost/user)
           echo "$RESPONSE"
           echo "$RESPONSE" | grep -q "Bad credentials" || exit 1
 

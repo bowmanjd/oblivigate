@@ -2,8 +2,10 @@ mod auth;
 mod config;
 #[cfg(unix)]
 mod forward;
+mod mcp;
 mod proxy;
 mod service;
+mod token;
 mod transport;
 
 use std::collections::HashMap;
@@ -18,6 +20,7 @@ use tracing::{error, info};
 use auth::AuthConfig;
 use config::Config;
 use proxy::{AppState, ProxyState};
+use token::{SessionKey, TokenClaims};
 
 #[derive(Parser)]
 #[command(name = "oblivigate", version, about)]
@@ -30,6 +33,10 @@ struct Cli {
 enum Command {
     /// Run the proxy in the foreground (default if no subcommand is given).
     Run(RunArgs),
+    /// Mint a signed session capability token for a set of grants.
+    Token(TokenArgs),
+    /// Rotate session.key (invalidating all live session tokens) and restart the service.
+    RotateSessionKey(RotateArgs),
     /// Install, uninstall, start, or stop the background service.
     Service {
         #[command(subcommand)]
@@ -45,7 +52,7 @@ struct RunArgs {
     /// Path to auth.toml. Defaults to $XDG_CONFIG_HOME/oblivigate/auth.toml.
     #[arg(long)]
     auth: Option<PathBuf>,
-    /// Unix socket path. Defaults to $XDG_RUNTIME_DIR/api-credential-proxy/proxy.sock.
+    /// Unix socket path. Defaults to $XDG_RUNTIME_DIR/oblivigate/proxy.sock.
     #[cfg(unix)]
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -54,10 +61,36 @@ struct RunArgs {
     #[cfg(unix)]
     #[arg(long)]
     proxy_port: Option<u16>,
-    /// TCP port on the loopback interface (127.0.0.1). Defaults to 47932.
+    /// TCP port on the loopback interface (127.0.0.1). Defaults to 39876.
     #[cfg(windows)]
     #[arg(long)]
     port: Option<u16>,
+}
+
+#[derive(Args, Debug)]
+struct TokenArgs {
+    /// Path to config.toml. Defaults to $XDG_CONFIG_HOME/oblivigate/config.toml.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Comma-separated grants to add, or -name to drop a default grant.
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
+    grants: Vec<String>,
+    /// Project directory recorded in the token for audit logs.
+    #[arg(long)]
+    project: Option<String>,
+    /// Profile name recorded in the token for audit logs.
+    #[arg(long)]
+    profile: Option<String>,
+    /// Token lifetime (e.g. 7d, 24h, 30m). Defaults to 7d.
+    #[arg(long, default_value = "7d")]
+    ttl: String,
+}
+
+#[derive(Args, Debug, Default)]
+struct RotateArgs {
+    /// Path to config.toml (session.key lives beside it).
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -72,20 +105,88 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| Command::Run(RunArgs::default()))
     {
         Command::Run(args) => run(args).await,
+        Command::Token(args) => mint_token(args),
+        Command::RotateSessionKey(args) => rotate_session_key(args),
         Command::Service { action } => service::dispatch(action),
     }
+}
+
+fn mint_token(args: TokenArgs) -> anyhow::Result<()> {
+    let config_path = args.config.unwrap_or_else(default_config_path);
+    let config_dir = config_path.parent().unwrap_or(Path::new("."));
+    let config = Config::load(&config_path)?;
+    let session_key = SessionKey::load_or_create(config_dir)?;
+    let ttl_secs = token::parse_ttl(&args.ttl)?;
+
+    let (effective, unknown) = config.resolve_grants(&args.grants);
+    for name in &unknown {
+        eprintln!("oblivigate: unknown grant '{name}' (ignored)");
+    }
+
+    let iat = token::now_unix_secs();
+    let claims = TokenClaims {
+        sid: token::random_session_id(),
+        grants: effective.clone(),
+        project: args.project,
+        profile: args.profile,
+        iat,
+        exp: iat.saturating_add(ttl_secs),
+    };
+    let tok = session_key.sign(&claims)?;
+    println!("export OBLIVIGATE_TOKEN={tok}");
+    if effective.is_empty() {
+        eprintln!("grants: (none)");
+    } else {
+        eprintln!("grants: {}", effective.join(", "));
+    }
+    Ok(())
+}
+
+fn rotate_session_key(args: RotateArgs) -> anyhow::Result<()> {
+    let config_path = args.config.unwrap_or_else(default_config_path);
+    let config_dir = config_path.parent().unwrap_or(Path::new("."));
+    SessionKey::rotate(config_dir)?;
+    eprintln!(
+        "oblivigate: rotated {}",
+        config_dir.join(token::SESSION_KEY_FILE).display()
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        match std::process::Command::new("systemctl")
+            .args(["--user", "try-restart", "oblivigate.service"])
+            .status()
+        {
+            Ok(s) if s.success() => eprintln!("oblivigate: restarted oblivigate.service"),
+            Ok(s) => eprintln!("oblivigate: systemctl try-restart exited with {s}"),
+            Err(e) => eprintln!("oblivigate: could not restart service via systemctl: {e}"),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = service::dispatch(service::Action::Stop);
+        if let Err(e) = service::dispatch(service::Action::Start) {
+            eprintln!("oblivigate: could not restart service automatically: {e}");
+        }
+    }
+    Ok(())
 }
 
 async fn run(args: RunArgs) -> anyhow::Result<()> {
     let config_path = args.config.unwrap_or_else(default_config_path);
     let auth_path = args.auth.unwrap_or_else(default_auth_path);
+    let config_dir = config_path.parent().unwrap_or(Path::new("."));
 
     let state = Arc::new(ArcSwap::from_pointee(load_state(&config_path, &auth_path)?));
+    let session_key = SessionKey::load_or_create(config_dir)?;
 
     let client = proxy::make_https_client();
     let proxy_state = ProxyState {
         state: state.clone(),
         client,
+        session_key,
+        #[cfg(test)]
+        upstream_override: None,
     };
 
     #[cfg(unix)]
@@ -93,10 +194,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     #[cfg(unix)]
     let client_files = match args.proxy_port {
         Some(port) => {
-            // The CA key sits beside config.toml; clients get files beside the socket.
-            let ca_dir = config_path.parent().unwrap_or(Path::new("."));
-            let ca = Arc::new(forward::Ca::load_or_create(ca_dir)?);
-            let token = forward::new_token();
+            let ca = Arc::new(forward::Ca::load_or_create(config_dir)?);
             let listener = forward::bind(port).await?;
             let files = Arc::new(forward::ClientFiles {
                 dir: socket_path
@@ -104,11 +202,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                     .map(Path::to_path_buf)
                     .unwrap_or_default(),
                 port,
-                token: token.clone(),
             });
             files.write(&state.load().config, &ca.pem)?;
             info!(port, "oblivigate forward proxy listening");
-            tokio::spawn(forward::serve(listener, proxy_state.clone(), ca.clone(), token));
+            tokio::spawn(forward::serve(listener, proxy_state.clone(), ca.clone()));
             Some((files, ca))
         }
         None => None,
@@ -163,8 +260,6 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                 info!("shutdown signal received");
             })
             .await;
-        // A TCP port needs no cleanup, but calling this keeps the shutdown
-        // path symmetric with the Unix branch above.
         transport::unlink(port);
         result.map_err(Into::into)
     }
@@ -188,23 +283,10 @@ fn load_state(config_path: &Path, auth_path: &Path) -> anyhow::Result<AppState> 
     Ok(AppState { config, secrets })
 }
 
-/// Resolves a config/auth path to the file that actually holds its bytes,
-/// so a `mkOutOfStoreSymlink`-style indirection (Home Manager's pattern:
-/// `~/.config/oblivigate/config.toml` is a symlink to a file living
-/// elsewhere entirely, e.g. inside a dotfiles repo) is watched at its real
-/// location rather than at the symlink's own directory, which never sees an
-/// edit to the symlink's target. Falls back to the given path if it doesn't
-/// exist yet (canonicalize requires the path to exist) or isn't a symlink.
 fn canonical_or_given(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Watches the parent directories of `config_path` and `auth_path` (not the
-/// files themselves) so an editor's atomic replace still triggers a
-/// reload — a watch on the file's inode would miss that case. Both paths
-/// are canonicalized first (see `canonical_or_given`) so a symlink target
-/// changing is watched at its real directory. The returned watcher must be
-/// kept alive for the reload to keep firing.
 fn watch_for_changes(
     config_path: PathBuf,
     auth_path: PathBuf,
@@ -269,4 +351,41 @@ fn default_config_path() -> PathBuf {
 
 fn default_auth_path() -> PathBuf {
     default_config_dir().join("auth.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_token_with_leading_hyphen_grant() {
+        let cli = Cli::try_parse_from([
+            "oblivigate",
+            "token",
+            "--grants",
+            "-search,jira.read",
+            "--project",
+            "/home/alice/devel/x",
+            "--profile",
+            "work",
+            "--ttl",
+            "24h",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Token(args)) => {
+                assert_eq!(args.grants, vec!["-search", "jira.read"]);
+                assert_eq!(args.project.as_deref(), Some("/home/alice/devel/x"));
+                assert_eq!(args.profile.as_deref(), Some("work"));
+                assert_eq!(args.ttl, "24h");
+            }
+            _ => panic!("expected Token subcommand"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_rotate_session_key() {
+        let cli = Cli::try_parse_from(["oblivigate", "rotate-session-key"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::RotateSessionKey(_))));
+    }
 }

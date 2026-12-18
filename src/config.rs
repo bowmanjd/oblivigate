@@ -2,29 +2,59 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tracing::warn;
 
 #[derive(Debug, Deserialize, Clone, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
+    pub default_grants: Vec<String>,
+    #[serde(default)]
+    pub anonymous_grants: Vec<String>,
+    #[serde(default)]
     pub hosts: HashMap<String, HostConfig>,
+    #[serde(default)]
+    pub grants: HashMap<String, GrantConfig>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct HostConfig {
     pub secret_name: String,
     pub header_name: String,
     pub header_value: String,
-    #[serde(default)]
-    pub allowed_methods: Vec<String>,
-    #[serde(default)]
-    pub allowed_paths: Vec<String>,
     /// An environment variable the client insists on having (e.g. a CLI that
     /// refuses to start without its API key). Proxy clients get a dummy value;
     /// the real one is injected here.
     #[serde(default)]
     pub placeholder_env: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GrantConfig {
+    pub rules: Vec<GrantRule>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRule {
+    pub host: String,
+    pub methods: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tools: Option<Vec<String>>,
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigParseError {
+    #[error("{0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("{0}")]
+    Validation(String),
 }
 
 #[derive(Debug, Error)]
@@ -39,7 +69,7 @@ pub enum ConfigError {
     Parse {
         path: String,
         #[source]
-        source: toml::de::Error,
+        source: ConfigParseError,
     },
 }
 
@@ -63,33 +93,196 @@ impl Config {
         })
     }
 
-    pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
-        toml::from_str(text)
+    pub fn parse(text: &str) -> Result<Config, ConfigParseError> {
+        let config: Config = toml::from_str(text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), ConfigParseError> {
+        for (grant_name, grant) in &self.grants {
+            for rule in &grant.rules {
+                if !self.hosts.contains_key(&rule.host) {
+                    return Err(ConfigParseError::Validation(format!(
+                        "grant {grant_name:?} references unknown host {:?}",
+                        rule.host
+                    )));
+                }
+                if rule.methods.is_empty() {
+                    return Err(ConfigParseError::Validation(format!(
+                        "grant {grant_name:?} rule for host {:?} must list at least one method (use [\"*\"] for all)",
+                        rule.host
+                    )));
+                }
+            }
+        }
+        for name in &self.default_grants {
+            if !self.grants.contains_key(name) {
+                return Err(ConfigParseError::Validation(format!(
+                    "default_grants references unknown grant {name:?}"
+                )));
+            }
+        }
+        for name in &self.anonymous_grants {
+            if !self.grants.contains_key(name) {
+                return Err(ConfigParseError::Validation(format!(
+                    "anonymous_grants references unknown grant {name:?}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn host(&self, host_header: &str) -> Option<&HostConfig> {
         self.hosts.get(strip_port(host_header))
     }
+
+    /// Expands `default_grants` plus requested additions and `-name` removals.
+    /// Unknown grant names are returned separately so callers can warn without
+    /// failing (a typo yields fewer permissions, never more).
+    pub fn resolve_grants(&self, requested: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut active: Vec<String> = Vec::new();
+        for name in &self.default_grants {
+            if self.grants.contains_key(name) && !active.contains(name) {
+                active.push(name.clone());
+            }
+        }
+
+        let mut unknown: Vec<String> = Vec::new();
+        for raw in requested {
+            let item = raw.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if let Some(name) = item.strip_prefix('-') {
+                let name = name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                active.retain(|g| g != name);
+                if !self.grants.contains_key(name) && !unknown.iter().any(|u| u == name) {
+                    unknown.push(name.to_string());
+                }
+            } else if self.grants.contains_key(item) {
+                if !active.iter().any(|g| g == item) {
+                    active.push(item.to_string());
+                }
+            } else if !unknown.iter().any(|u| u == item) {
+                unknown.push(item.to_string());
+            }
+        }
+
+        (active, unknown)
+    }
+
+    /// Caller must reject unsafe paths (see `path_is_safe`) before calling this.
+    pub fn matching_rules_for_grants<'a>(
+        &'a self,
+        grant_names: &[String],
+        host: &str,
+        method: &str,
+        path: &str,
+    ) -> Vec<(&'a str, &'a GrantRule)> {
+        let mut out = Vec::new();
+        for name in grant_names {
+            let Some((stored_name, grant)) = self.grants.get_key_value(name) else {
+                warn!(grant = %name, "token references unknown grant; skipping");
+                continue;
+            };
+            for rule in &grant.rules {
+                if rule.matches_request(host, method, path) {
+                    out.push((stored_name.as_str(), rule));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn grants_allowing_request(&self, host: &str, method: &str, path: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .grants
+            .iter()
+            .filter(|(_, grant)| {
+                grant
+                    .rules
+                    .iter()
+                    .any(|r| r.matches_request(host, method, path))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
+    pub fn grants_allowing_mcp_tools(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        tools: &[String],
+    ) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .grants
+            .iter()
+            .filter(|(_, grant)| {
+                let matching: Vec<&GrantRule> = grant
+                    .rules
+                    .iter()
+                    .filter(|r| r.matches_request(host, method, path))
+                    .collect();
+                if matching.is_empty() {
+                    return false;
+                }
+                if matching.iter().any(|r| r.mcp_tools.is_none()) {
+                    return true;
+                }
+                if tools.is_empty() {
+                    return false;
+                }
+                tools
+                    .iter()
+                    .all(|tool| matching.iter().any(|r| r.mcp_tool_allowed(tool)))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        out.sort();
+        out
+    }
 }
 
-impl HostConfig {
+impl GrantRule {
     pub fn method_allowed(&self, method: &str) -> bool {
-        self.allowed_methods.is_empty()
-            || self
-                .allowed_methods
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(method))
+        self.methods
+            .iter()
+            .any(|m| m == "*" || m.eq_ignore_ascii_case(method))
     }
 
     /// Caller must reject unsafe paths (see `path_is_safe`) before calling this.
     pub fn path_allowed(&self, path: &str) -> bool {
-        self.allowed_paths.is_empty()
-            || self
-                .allowed_paths
-                .iter()
-                .any(|p| path.starts_with(p.as_str()))
+        self.paths.is_empty() || self.paths.iter().any(|p| path.starts_with(p.as_str()))
     }
 
+    pub fn matches_request(&self, host: &str, method: &str, path: &str) -> bool {
+        self.host == host && self.method_allowed(method) && self.path_allowed(path)
+    }
+
+    pub fn mcp_tool_allowed(&self, tool: &str) -> bool {
+        match &self.mcp_tools {
+            None => true,
+            Some(patterns) => patterns.iter().any(|p| mcp_tool_matches(p, tool)),
+        }
+    }
+}
+
+pub fn mcp_tool_matches(pattern: &str, tool: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        tool.starts_with(prefix)
+    } else {
+        tool == pattern
+    }
+}
+
+impl HostConfig {
     pub fn resolve_header_value(&self, secret: &str) -> Result<String, TemplateError> {
         resolve_header_value(&self.header_value, secret)
     }
@@ -102,9 +295,9 @@ pub fn strip_port(host: &str) -> &str {
     host.split(':').next().unwrap_or(host)
 }
 
-/// Rejects any request path that could be used to escape an `allowed_paths`
-/// prefix match via `..` traversal or its percent-encoded form, rather than
-/// normalizing and re-matching.
+/// Rejects any request path that could be used to escape a prefix match via
+/// `..` traversal or its percent-encoded form, rather than normalizing and
+/// re-matching.
 pub fn path_is_safe(path: &str) -> bool {
     !path.contains("..") && !path.to_ascii_lowercase().contains("%2e")
 }
@@ -136,24 +329,46 @@ mod tests {
 
     fn sample_toml() -> &'static str {
         r#"
+default_grants = ["search"]
+anonymous_grants = []
+
 [hosts."api.github.com"]
 secret_name = "github"
 header_name = "Authorization"
 header_value = "Bearer {secret}"
-allowed_methods = ["GET"]
 
 [hosts."example.atlassian.net"]
 secret_name = "atlassian_cli"
 header_name = "Authorization"
 header_value = "Basic {basic_auth:alice@example.com}"
-allowed_paths = ["/rest/api/3/issue/"]
+
+[hosts."api.search.brave.com"]
+secret_name = "brave"
+header_name = "X-Subscription-Token"
+header_value = "{secret}"
+
+[grants."search"]
+rules = [{ host = "api.search.brave.com", methods = ["GET"], paths = ["/res/v1/web/search"] }]
+
+[grants."github.read"]
+rules = [{ host = "api.github.com", methods = ["GET"], paths = ["/repos/"] }]
+
+[grants."jira.read"]
+rules = [{ host = "example.atlassian.net", methods = ["GET"] }]
+
+[grants."jira.write"]
+rules = [{ host = "example.atlassian.net", methods = ["POST", "PUT"] }]
+
+[grants."jira.all"]
+rules = [{ host = "example.atlassian.net", methods = ["*"] }]
 "#
     }
 
     #[test]
-    fn parses_hosts() {
+    fn parses_hosts_and_grants() {
         let config = Config::parse(sample_toml()).unwrap();
-        assert_eq!(config.hosts.len(), 2);
+        assert_eq!(config.hosts.len(), 3);
+        assert_eq!(config.grants.len(), 5);
         let gh = config.host("api.github.com").unwrap();
         assert_eq!(gh.secret_name, "github");
     }
@@ -171,41 +386,117 @@ allowed_paths = ["/rest/api/3/issue/"]
     }
 
     #[test]
-    fn method_allowed_empty_list_allows_all() {
-        let host = HostConfig {
-            secret_name: "x".into(),
-            header_name: "Authorization".into(),
-            header_value: "{secret}".into(),
-            allowed_methods: vec![],
-            allowed_paths: vec![],
-            placeholder_env: None,
-        };
-        assert!(host.method_allowed("POST"));
-        assert!(host.method_allowed("get"));
+    fn rejects_rule_naming_unknown_host() {
+        let toml = r#"
+[hosts."api.github.com"]
+secret_name = "github"
+header_name = "Authorization"
+header_value = "Bearer {secret}"
+
+[grants."bad"]
+rules = [{ host = "missing.example", methods = ["GET"] }]
+"#;
+        let err = Config::parse(toml).unwrap_err();
+        assert!(matches!(err, ConfigParseError::Validation(_)));
     }
 
     #[test]
-    fn method_allowed_respects_list_case_insensitively() {
-        let config = Config::parse(sample_toml()).unwrap();
-        let gh = config.host("api.github.com").unwrap();
-        assert!(gh.method_allowed("get"));
-        assert!(gh.method_allowed("GET"));
-        assert!(!gh.method_allowed("POST"));
+    fn rejects_rule_missing_methods_or_empty_methods() {
+        let missing = r#"
+[hosts."api.github.com"]
+secret_name = "github"
+header_name = "Authorization"
+header_value = "Bearer {secret}"
+
+[grants."bad"]
+rules = [{ host = "api.github.com" }]
+"#;
+        assert!(Config::parse(missing).is_err());
+
+        let empty = r#"
+[hosts."api.github.com"]
+secret_name = "github"
+header_name = "Authorization"
+header_value = "Bearer {secret}"
+
+[grants."bad"]
+rules = [{ host = "api.github.com", methods = [] }]
+"#;
+        assert!(matches!(
+            Config::parse(empty).unwrap_err(),
+            ConfigParseError::Validation(_)
+        ));
     }
 
     #[test]
-    fn path_allowed_prefix_match() {
+    fn resolve_grants_expands_defaults_drops_negated_and_reports_unknown() {
         let config = Config::parse(sample_toml()).unwrap();
-        let jira = config.host("example.atlassian.net").unwrap();
-        assert!(jira.path_allowed("/rest/api/3/issue/PROJ-123"));
-        assert!(!jira.path_allowed("/rest/api/3/project/"));
+        let req: Vec<String> = vec!["jira.read", "-search", "typo.grant", "-also.typo"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let (effective, unknown) = config.resolve_grants(&req);
+        assert_eq!(effective, vec!["jira.read"]);
+        assert_eq!(unknown, vec!["typo.grant", "also.typo"]);
     }
 
     #[test]
-    fn path_allowed_empty_list_allows_all() {
+    fn matching_across_several_grants_and_wildcard_method() {
         let config = Config::parse(sample_toml()).unwrap();
-        let gh = config.host("api.github.com").unwrap();
-        assert!(gh.path_allowed("/anything/at/all"));
+        let grants = vec!["github.read".into(), "jira.write".into()];
+
+        assert_eq!(
+            config
+                .matching_rules_for_grants(&grants, "api.github.com", "get", "/repos/foo/bar")
+                .len(),
+            1
+        );
+        assert!(config
+            .matching_rules_for_grants(&grants, "api.github.com", "GET", "/user")
+            .is_empty());
+        assert_eq!(
+            config
+                .matching_rules_for_grants(&grants, "example.atlassian.net", "POST", "/anything")
+                .len(),
+            1
+        );
+        assert!(config
+            .matching_rules_for_grants(&grants, "example.atlassian.net", "GET", "/anything")
+            .is_empty());
+
+        let all = vec!["jira.all".into()];
+        assert_eq!(
+            config
+                .matching_rules_for_grants(&all, "example.atlassian.net", "DELETE", "/anything")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn grants_allowing_request_returns_sorted_candidates() {
+        let config = Config::parse(sample_toml()).unwrap();
+        assert_eq!(
+            config.grants_allowing_request("example.atlassian.net", "POST", "/rest/api/3/issue"),
+            vec!["jira.all", "jira.write"]
+        );
+        assert!(config
+            .grants_allowing_request("api.github.com", "DELETE", "/repos/x")
+            .is_empty());
+    }
+
+    #[test]
+    fn mcp_tool_pattern_matching() {
+        assert!(mcp_tool_matches("jira-get-*", "jira-get-issue"));
+        assert!(!mcp_tool_matches("jira-get-*", "jira-search-jql"));
+        assert!(mcp_tool_matches(
+            "jira-semantic-search",
+            "jira-semantic-search"
+        ));
+        assert!(!mcp_tool_matches(
+            "jira-semantic-search",
+            "jira-semantic-search-2"
+        ));
     }
 
     #[test]
