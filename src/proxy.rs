@@ -501,6 +501,21 @@ rules = [{ host = "mcp.example.com", methods = ["GET", "POST", "DELETE"], paths 
         sample_config().hosts.remove("api.github.com").unwrap()
     }
 
+    fn make_test_https_client() -> HttpsClient {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let https = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_tls_config(tls)
+            .https_only()
+            .enable_http1()
+            .build();
+        Client::builder(TokioExecutor::new()).build(https)
+    }
+
     fn make_proxy_state(config: Config) -> (ProxyState, SessionKey) {
         let (key, _) = SessionKey::generate().unwrap();
         let mut secrets = HashMap::new();
@@ -510,7 +525,7 @@ rules = [{ host = "mcp.example.com", methods = ["GET", "POST", "DELETE"], paths 
         let app_state = AppState { config, secrets };
         let proxy = ProxyState {
             state: Arc::new(ArcSwap::from_pointee(app_state)),
-            client: make_https_client(),
+            client: make_test_https_client(),
             session_key: key.clone(),
             upstream_override: None,
         };
