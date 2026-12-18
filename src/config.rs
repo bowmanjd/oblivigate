@@ -29,6 +29,7 @@ pub struct HostConfig {
     /// refuses to start without its API key). Proxy clients get a dummy value;
     /// the real one is injected here.
     #[serde(default)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub placeholder_env: Option<String>,
 }
 
