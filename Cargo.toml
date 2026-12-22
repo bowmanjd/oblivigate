@@ -1,6 +1,6 @@
 [package]
 name = "oblivigate"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Local HTTP proxy that injects API credentials into outbound HTTPS requests, keyed by destination host."
