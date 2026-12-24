@@ -7,6 +7,8 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use bytes::Bytes;
+use hyper::body::Body as _;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -14,11 +16,20 @@ use serde::Serialize;
 use thiserror::Error;
 use tracing::{error, info, warn};
 
+use crate::auth::RefreshedSecret;
 use crate::config::{self, Config, GrantRule, HostConfig};
+use crate::graphql::{self, GraphqlDecision};
 use crate::mcp::{self, McpDecision};
 use crate::token::{CallerIdentity, SessionKey, TokenError};
 
 pub const TOKEN_HEADER: &str = "x-oblivigate-token";
+/// Headers that ask a server to treat the request as a different method than
+/// the one the grant rules checked.
+const METHOD_OVERRIDE_HEADERS: [&str; 3] = [
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+];
 pub const INTERNAL_HOST: &str = "oblivigate.internal";
 
 pub type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Body>;
@@ -30,7 +41,28 @@ pub type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Body>
 /// gets 403 rather than the proxy crashing or serving with no auth header.
 pub struct AppState {
     pub config: Config,
-    pub secrets: HashMap<String, String>,
+    pub secrets: HashMap<String, Secret>,
+}
+
+#[derive(Clone)]
+pub enum Secret {
+    Fixed(String),
+    Refreshed(Arc<RefreshedSecret>),
+}
+
+impl From<&str> for Secret {
+    fn from(s: &str) -> Self {
+        Secret::Fixed(s.to_string())
+    }
+}
+
+impl Secret {
+    async fn get(&self) -> Result<String, String> {
+        match self {
+            Secret::Fixed(s) => Ok(s.clone()),
+            Secret::Refreshed(r) => r.get().await,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -90,6 +122,9 @@ pub fn build_outbound_request(
     headers.remove(header::HOST);
     headers.remove(header::PROXY_AUTHORIZATION);
     headers.remove(TOKEN_HEADER);
+    for name in METHOD_OVERRIDE_HEADERS {
+        headers.remove(name);
+    }
     headers.remove(host_config.header_name.as_str());
     headers.insert(header_name, header_val);
 
@@ -297,6 +332,10 @@ pub async fn handle_with_caller(
             &serde_json::json!({
                 "error": "forbidden",
                 "reason": "no grant allows this request",
+                "message": format!(
+                    "oblivigate: no grant allows this request; grants that would: {}",
+                    if matching_grants.is_empty() { "none".to_string() } else { matching_grants.join(", ") }
+                ),
                 "host": lookup_host,
                 "method": method_str,
                 "path": path,
@@ -323,12 +362,15 @@ pub async fn handle_with_caller(
         .map(|pq| pq.as_str())
         .unwrap_or("/")
         .to_string();
-    let (parts, mut body) = req.into_parts();
+    let (mut parts, mut body) = req.into_parts();
+    // What to send again if the credential turns out to be outdated.
+    let mut replay = body.is_end_stream().then(Bytes::new);
 
     if needs_mcp_check {
         let rules: Vec<&GrantRule> = matched.iter().map(|(_, r)| *r).collect();
         match mcp::inspect_post_body(body, &rules).await {
             McpDecision::Allow { bytes } => {
+                replay = Some(bytes.clone());
                 body = Body::from(bytes);
             }
             McpDecision::TooLarge => {
@@ -390,45 +432,86 @@ pub async fn handle_with_caller(
         }
     }
 
-    let Some(secret) = app_state.secrets.get(&host_config.secret_name) else {
+    let needs_graphql_check = matched.iter().any(|(_, r)| r.graphql.is_some())
+        && !matched
+            .iter()
+            .any(|(_, r)| r.graphql.is_none() && r.mcp_tools.is_none());
+    if needs_graphql_check {
+        match graphql::inspect_read_body(body, parts.uri.query()).await {
+            GraphqlDecision::Allow { bytes } => {
+                graphql::set_body_headers(&mut parts.headers);
+                replay = Some(bytes.clone());
+                body = Body::from(bytes);
+            }
+            GraphqlDecision::Deny { status, reason } => {
+                let matching_grants = app_state.config.grants_allowing_graphql_writes(
+                    &lookup_host,
+                    &method_str,
+                    &path,
+                );
+                warn!(
+                    session = %caller.session_id,
+                    project = ?caller.project,
+                    grants = %grant_label,
+                    host = %lookup_host,
+                    path = %path,
+                    matching_grants = ?matching_grants,
+                    %reason,
+                    "rejecting GraphQL request"
+                );
+                return json_response(
+                    status,
+                    &serde_json::json!({
+                        "error": "forbidden",
+                        "reason": reason,
+                        "message": format!("oblivigate: {reason}"),
+                        "host": lookup_host,
+                        "method": method_str,
+                        "path": path,
+                        "matching_grants": matching_grants,
+                    }),
+                );
+            }
+        }
+    }
+
+    let refuse_without_secret = |reason: String| {
         warn!(
             session = %caller.session_id,
             project = ?caller.project,
             host = %lookup_host,
-            secret_name = %host_config.secret_name,
-            "secret unavailable for host, rejecting"
+            %reason,
+            "no credential for request, rejecting"
         );
-        return StatusCode::FORBIDDEN.into_response();
+        json_response(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({
+                "error": "forbidden",
+                "reason": reason,
+                "message": format!("oblivigate: {reason}"),
+                "host": lookup_host,
+                "method": method_str,
+                "path": path,
+            }),
+        )
     };
 
-    let header_value = match host_config.resolve_header_value(secret) {
+    let Some(secret_name) = host_config.secret_name_for(caller.profile.as_deref(), &caller.grants)
+    else {
+        return refuse_without_secret("this session has no credential for this host".into());
+    };
+    let Some(secret) = app_state.secrets.get(secret_name) else {
+        return refuse_without_secret(format!("secret {secret_name:?} is unavailable"));
+    };
+    let mut secret_value = match secret.get().await {
         Ok(v) => v,
-        Err(e) => {
-            error!(host = %lookup_host, error = %e, "bad header_value template in config");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
+        Err(e) => return refuse_without_secret(format!("secret {secret_name:?}: {e}")),
     };
 
     #[cfg(test)]
     let outbound_host = proxy.upstream_override.as_deref().unwrap_or(&lookup_host);
     #[cfg(not(test))]
     let outbound_host = lookup_host.as_str();
-
-    let outbound_req = match build_outbound_request(
-        parts.method,
-        parts.headers,
-        &path_and_query,
-        body,
-        outbound_host,
-        host_config,
-        &header_value,
-    ) {
-        Ok(r) => r,
-        Err(e) => {
-            error!(host = %lookup_host, error = %e, "failed to build outbound request");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
 
     info!(
         session = %caller.session_id,
@@ -440,12 +523,53 @@ pub async fn handle_with_caller(
         "forwarding request"
     );
 
-    match proxy.client.request(outbound_req).await {
-        Ok(resp) => resp.map(Body::new),
-        Err(e) => {
-            error!(host = %lookup_host, error = %e, "upstream request failed");
-            StatusCode::BAD_GATEWAY.into_response()
+    loop {
+        let header_value = match host_config.resolve_header_value(&secret_value) {
+            Ok(v) => v,
+            Err(e) => {
+                error!(host = %lookup_host, error = %e, "bad header_value template in config");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        };
+        let outbound_req = match build_outbound_request(
+            parts.method.clone(),
+            parts.headers.clone(),
+            &path_and_query,
+            body,
+            outbound_host,
+            host_config,
+            &header_value,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                error!(host = %lookup_host, error = %e, "failed to build outbound request");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        };
+        let resp = match proxy.client.request(outbound_req).await {
+            Ok(resp) => resp,
+            Err(e) => {
+                error!(host = %lookup_host, error = %e, "upstream request failed");
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+        };
+        let Secret::Refreshed(refreshed) = secret else {
+            return resp.map(Body::new);
+        };
+        if resp.status() != StatusCode::UNAUTHORIZED {
+            return resp.map(Body::new);
         }
+        refreshed.discard(&secret_value).await;
+        // Taken, so a second 401 is returned to the client.
+        let Some(bytes) = replay.take() else {
+            return resp.map(Body::new);
+        };
+        info!(host = %lookup_host, secret = %secret_name, "credential refused; retrying with a new one");
+        secret_value = match refreshed.get().await {
+            Ok(v) => v,
+            Err(e) => return refuse_without_secret(format!("secret {secret_name:?}: {e}")),
+        };
+        body = Body::from(bytes);
     }
 }
 

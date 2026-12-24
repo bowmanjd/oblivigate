@@ -2,6 +2,9 @@ mod auth;
 mod config;
 #[cfg(unix)]
 mod forward;
+#[cfg(all(test, unix))]
+mod github_tests;
+mod graphql;
 mod mcp;
 mod proxy;
 mod service;
@@ -19,7 +22,7 @@ use tracing::{error, info};
 
 use auth::AuthConfig;
 use config::Config;
-use proxy::{AppState, ProxyState};
+use proxy::{AppState, ProxyState, Secret};
 use token::{SessionKey, TokenClaims};
 
 #[derive(Parser)]
@@ -273,12 +276,15 @@ fn load_state(config_path: &Path, auth_path: &Path) -> anyhow::Result<AppState> 
     for (name, result) in auth::resolve_all(&auth) {
         match result {
             Ok(value) => {
-                secrets.insert(name, value);
+                secrets.insert(name, Secret::Fixed(value));
             }
             Err(error) => {
                 error!(secret = %name, %error, "failed to resolve secret; hosts depending on it will get 403");
             }
         }
+    }
+    for (name, secret) in auth::refreshed_secrets(&auth) {
+        secrets.insert(name, Secret::Refreshed(secret));
     }
     Ok(AppState { config, secrets })
 }

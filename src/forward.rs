@@ -38,7 +38,7 @@ const PLACEHOLDER: &str = "oblivigate-placeholder";
 /// clients are given only `ca.pem`. It persists across restarts so that a
 /// restart does not invalidate trust bundles already handed out.
 pub struct Ca {
-    cert: rcgen::Certificate,
+    pub(crate) cert: rcgen::Certificate,
     key: KeyPair,
     pub pem: String,
     leaves: Mutex<HashMap<String, Arc<ServerConfig>>>,
@@ -88,7 +88,7 @@ impl Ca {
         })
     }
 
-    fn server_config(&self, host: &str) -> anyhow::Result<Arc<ServerConfig>> {
+    pub(crate) fn server_config(&self, host: &str) -> anyhow::Result<Arc<ServerConfig>> {
         if let Some(c) = self.leaves.lock().unwrap().get(host) {
             return Ok(c.clone());
         }
@@ -359,7 +359,7 @@ async fn route(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::proxy::AppState;
     use crate::token::{now_unix_secs, TokenClaims};
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(mode.mode() & 0o777, 0o600);
     }
 
-    fn client_tls_trusting(ca_der: &[u8], set_alpn: bool) -> Arc<ClientConfig> {
+    pub(crate) fn client_tls_trusting(ca_der: &[u8], set_alpn: bool) -> Arc<ClientConfig> {
         let mut roots = RootCertStore::empty();
         roots
             .add(CertificateDer::from(ca_der.to_vec()))

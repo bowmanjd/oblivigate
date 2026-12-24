@@ -148,7 +148,9 @@ mod tests {
             host: "mcp.example.com".into(),
             methods: vec!["GET".into(), "POST".into(), "DELETE".into()],
             paths: vec!["/mcp".into()],
+            path_suffixes: vec![],
             mcp_tools: Some(vec!["jira-get-*".into(), "confluence-search-*".into()]),
+            graphql: None,
         }
     }
 

@@ -98,15 +98,38 @@ rules = [{ host = "api.github.com", methods = ["GET"], paths = ["/repos/"] }]
 `header_value` templates: `{secret}` (raw), `Bearer {secret}`, or
 `Basic {basic_auth:<user>}` (base64 of `user:secret`).
 
+A host whose credential depends on the session sets `secrets` instead of
+`secret_name`. The first entry whose `profile` and `grant` both match wins
+(leaving one out matches any session), and a session matching none gets 403.
+Both come from the signed session token, so a client cannot change them:
+
+```toml
+[hosts."github.com"]
+header_name = "Authorization"
+header_value = "Basic {basic_auth:x-access-token}"
+secrets = [
+  { profile = "work", grant = "github.workflows", secret_name = "github_work_workflows" },
+  { profile = "work", secret_name = "github_work" },
+]
+```
+
 `placeholder_env` (optional) names a variable a client refuses to run
 without, such as `EXAMPLE_API_KEY`; forward-proxy clients get a dummy
 value for it in `proxy.env`.
 
 Every rule must list `methods` (use `["*"]` for all methods). `paths` may be
-omitted to allow any path on that host. Paths match by literal prefix; any
-request path containing `..` or a `%2e` sequence is rejected outright rather
-than normalized. A rule may also set `mcp_tools` (supporting a trailing `*`
+omitted to allow any path on that host. Paths match by literal prefix, and
+`path_suffixes` by literal ending; a rule with both needs both to match. Any
+request path with a `.` or `..` segment, plain or percent-encoded, is rejected
+outright rather than normalized. A rule may also set `mcp_tools` (supporting a trailing `*`
 prefix wildcard) to restrict JSON-RPC `tools/call` requests on POST.
+
+A rule with `graphql = "read"` refuses any request whose GraphQL query
+contains the word `mutation`, so a read that happens to contain it is refused
+too. The body must be one uncompressed JSON object of at most 1 MiB with a
+text `query`, and the URL must have no parameters. The decoded body is encoded
+again before it is forwarded, so the server gets exactly what was checked. If
+a request also matches a rule without `graphql` or `mcp_tools`, that rule wins.
 
 `oblivigate token` mints an HMAC-SHA256 capability token (`ogt1.<payload>.<mac>`)
 signed with `session.key` (32 random bytes, mode `0600`, beside `config.toml`).
@@ -133,6 +156,20 @@ helpdesk = { keychain = { service = "oblivigate", account = "helpdesk" } }
 | `{ file = "/abs/path" }` | read file contents verbatim, trim trailing newline |
 | `{ cmd = ["exe", "arg", ...] }` | run (argv array, no shell), capture stdout, trim trailing newline |
 | `{ keychain = { service = "...", account = "..." } }` | OS credential store via the `keyring` crate |
+
+A `cmd` for a credential that expires takes `refresh`:
+
+```toml
+github_work = { cmd = ["leash", "github-token", "work"], refresh = "5m" }
+```
+
+It runs on first use, not at startup, and again on the first request after
+`refresh` has passed. One run serves every waiting request, and oblivigate
+never kills it. If it fails or prints nothing, the old value is dropped and
+requests get 403 with its stderr as the reason, so it must not print secrets
+there; it is tried again after 10 seconds. When the server answers 401, the
+value is dropped, and a request with no body or an inspected GraphQL or MCP
+body is sent once more with a new one.
 
 `file` and `cmd` both expand a leading `~/` in their paths (including
 `cmd`'s argv elements) to `$HOME`, so an `auth.toml` referencing
@@ -175,6 +212,8 @@ depending on it return `403`; other hosts keep working.
 - Any client-supplied header matching the configured `header_name` is
   stripped before the resolved value is injected, so a caller cannot
   override or spoof the injected credential.
+- `X-HTTP-Method-Override` and its variants are removed from every request,
+  since grant rules check the real method.
 - Secret values are never logged. Resolver failures log the secret *name*
   only.
 - This proxy removes secrets from a client's environment; it does not

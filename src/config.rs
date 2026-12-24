@@ -22,7 +22,12 @@ pub struct Config {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
-    pub secret_name: String,
+    /// The one secret every session uses. Set this or `secrets`, not both.
+    #[serde(default)]
+    pub secret_name: Option<String>,
+    /// Chooses the secret by session; the first matching entry wins.
+    #[serde(default)]
+    pub secrets: Vec<SecretChoice>,
     pub header_name: String,
     pub header_value: String,
     /// An environment variable the client insists on having (e.g. a CLI that
@@ -31,6 +36,23 @@ pub struct HostConfig {
     #[serde(default)]
     #[cfg_attr(not(unix), allow(dead_code))]
     pub placeholder_env: Option<String>,
+}
+
+/// A condition left out matches every session.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SecretChoice {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub grant: Option<String>,
+    pub secret_name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphqlAccess {
+    Read,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -46,8 +68,12 @@ pub struct GrantRule {
     pub methods: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_suffixes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphql: Option<GraphqlAccess>,
 }
 
 #[derive(Debug, Error)]
@@ -101,6 +127,20 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigParseError> {
+        for (host, h) in &self.hosts {
+            if h.secret_name.is_some() != h.secrets.is_empty() {
+                return Err(ConfigParseError::Validation(format!(
+                    "host {host:?} must set exactly one of secret_name and secrets"
+                )));
+            }
+            for grant in h.secrets.iter().filter_map(|c| c.grant.as_ref()) {
+                if !self.grants.contains_key(grant) {
+                    return Err(ConfigParseError::Validation(format!(
+                        "host {host:?} chooses a secret by unknown grant {grant:?}"
+                    )));
+                }
+            }
+        }
         for (grant_name, grant) in &self.grants {
             for rule in &grant.rules {
                 if !self.hosts.contains_key(&rule.host) {
@@ -112,6 +152,12 @@ impl Config {
                 if rule.methods.is_empty() {
                     return Err(ConfigParseError::Validation(format!(
                         "grant {grant_name:?} rule for host {:?} must list at least one method (use [\"*\"] for all)",
+                        rule.host
+                    )));
+                }
+                if rule.mcp_tools.is_some() && rule.graphql.is_some() {
+                    return Err(ConfigParseError::Validation(format!(
+                        "grant {grant_name:?} rule for host {:?} sets both mcp_tools and graphql",
                         rule.host
                     )));
                 }
@@ -215,6 +261,27 @@ impl Config {
         out
     }
 
+    pub fn grants_allowing_graphql_writes(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+    ) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .grants
+            .iter()
+            .filter(|(_, grant)| {
+                grant
+                    .rules
+                    .iter()
+                    .any(|r| r.graphql.is_none() && r.matches_request(host, method, path))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
     pub fn grants_allowing_mcp_tools(
         &self,
         host: &str,
@@ -260,7 +327,12 @@ impl GrantRule {
 
     /// Caller must reject unsafe paths (see `path_is_safe`) before calling this.
     pub fn path_allowed(&self, path: &str) -> bool {
-        self.paths.is_empty() || self.paths.iter().any(|p| path.starts_with(p.as_str()))
+        (self.paths.is_empty() || self.paths.iter().any(|p| path.starts_with(p.as_str())))
+            && (self.path_suffixes.is_empty()
+                || self
+                    .path_suffixes
+                    .iter()
+                    .any(|s| path.ends_with(s.as_str())))
     }
 
     pub fn matches_request(&self, host: &str, method: &str, path: &str) -> bool {
@@ -284,6 +356,19 @@ pub fn mcp_tool_matches(pattern: &str, tool: &str) -> bool {
 }
 
 impl HostConfig {
+    pub fn secret_name_for(&self, profile: Option<&str>, grants: &[String]) -> Option<&str> {
+        if let Some(name) = &self.secret_name {
+            return Some(name);
+        }
+        self.secrets
+            .iter()
+            .find(|c| {
+                c.profile.as_deref().is_none_or(|p| profile == Some(p))
+                    && c.grant.as_ref().is_none_or(|g| grants.contains(g))
+            })
+            .map(|c| c.secret_name.as_str())
+    }
+
     pub fn resolve_header_value(&self, secret: &str) -> Result<String, TemplateError> {
         resolve_header_value(&self.header_value, secret)
     }
@@ -296,11 +381,17 @@ pub fn strip_port(host: &str) -> &str {
     host.split(':').next().unwrap_or(host)
 }
 
-/// Rejects any request path that could be used to escape a prefix match via
-/// `..` traversal or its percent-encoded form, rather than normalizing and
-/// re-matching.
+/// Rejects any request path with a `.` or `..` segment, plain or
+/// percent-encoded, that could escape a prefix match, rather than normalizing
+/// and re-matching. Dots inside a segment, as in `compare/main...dev`, are fine.
 pub fn path_is_safe(path: &str) -> bool {
-    !path.contains("..") && !path.to_ascii_lowercase().contains("%2e")
+    path.to_ascii_lowercase()
+        .replace("%2e", ".")
+        .replace("%2f", "/")
+        .replace("%5c", "/")
+        .split(['/', '\\'])
+        .map(|segment| segment.split(';').next().unwrap_or(segment))
+        .all(|segment| segment != "." && segment != "..")
 }
 
 fn resolve_header_value(template: &str, secret: &str) -> Result<String, TemplateError> {
@@ -371,7 +462,7 @@ rules = [{ host = "example.atlassian.net", methods = ["*"] }]
         assert_eq!(config.hosts.len(), 3);
         assert_eq!(config.grants.len(), 5);
         let gh = config.host("api.github.com").unwrap();
-        assert_eq!(gh.secret_name, "github");
+        assert_eq!(gh.secret_name.as_deref(), Some("github"));
     }
 
     #[test]
@@ -487,6 +578,20 @@ rules = [{ host = "api.github.com", methods = [] }]
     }
 
     #[test]
+    fn a_host_sets_exactly_one_of_secret_name_and_secrets() {
+        let host = |body: &str| {
+            Config::parse(&format!(
+                "[hosts.\"h\"]\nheader_name = \"A\"\nheader_value = \"{{secret}}\"\n{body}"
+            ))
+        };
+        assert!(host("secret_name = \"a\"").is_ok());
+        assert!(host("secrets = [{ profile = \"p\", secret_name = \"a\" }]").is_ok());
+        assert!(host("").is_err());
+        assert!(host("secret_name = \"a\"\nsecrets = [{ secret_name = \"b\" }]").is_err());
+        assert!(host("secrets = [{ grant = \"typo\", secret_name = \"a\" }]").is_err());
+    }
+
+    #[test]
     fn mcp_tool_pattern_matching() {
         assert!(mcp_tool_matches("jira-get-*", "jira-get-issue"));
         assert!(!mcp_tool_matches("jira-get-*", "jira-search-jql"));
@@ -506,6 +611,11 @@ rules = [{ host = "api.github.com", methods = [] }]
         assert!(!path_is_safe("/rest/api/3/../admin"));
         assert!(!path_is_safe("/rest/api/3/%2e%2e/admin"));
         assert!(!path_is_safe("/rest/api/3/%2E%2E/admin"));
+        assert!(!path_is_safe("/rest/api/3/.%2e%2fadmin"));
+        assert!(!path_is_safe("/rest/api/3/..;x/admin"));
+        assert!(!path_is_safe("/rest/api/3/..\\admin"));
+        assert!(!path_is_safe("/rest/api/3/.."));
+        assert!(path_is_safe("/repos/o/r/compare/main...dev"));
     }
 
     #[test]

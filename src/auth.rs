@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 #[derive(Debug, Deserialize, Clone, Default)]
@@ -21,10 +23,20 @@ pub enum SecretSpec {
     },
     Cmd {
         cmd: Vec<String>,
+        /// Run on first use, then again once this much time has passed.
+        #[serde(default, deserialize_with = "refresh_interval")]
+        refresh: Option<Duration>,
     },
     Keychain {
         keychain: KeychainRef,
     },
+}
+
+fn refresh_interval<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+    let text = String::deserialize(d)?;
+    crate::token::parse_ttl(&text)
+        .map(|secs| Some(Duration::from_secs(secs)))
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -99,15 +111,38 @@ impl AuthConfig {
     }
 }
 
-/// Resolves every secret in `auth` to its plaintext. Called once at startup
-/// and again on every hot-reload — never per-request. A failure for one
+/// Resolves every secret without `refresh` to its plaintext. Called once at
+/// startup and again on every hot-reload — never per-request. A failure for one
 /// secret does not prevent resolving the others; the caller decides how to
 /// treat hosts that depend on a failed secret (see proxy.rs: 403, not a
 /// crash).
 pub fn resolve_all(auth: &AuthConfig) -> HashMap<String, Result<String, ResolveError>> {
     auth.secrets
         .iter()
+        .filter(|(_, spec)| {
+            !matches!(
+                spec,
+                SecretSpec::Cmd {
+                    refresh: Some(_),
+                    ..
+                }
+            )
+        })
         .map(|(name, spec)| (name.clone(), resolve(spec)))
+        .collect()
+}
+
+/// The secrets whose `cmd` runs on demand instead of at startup.
+pub fn refreshed_secrets(auth: &AuthConfig) -> HashMap<String, Arc<RefreshedSecret>> {
+    auth.secrets
+        .iter()
+        .filter_map(|(name, spec)| match spec {
+            SecretSpec::Cmd {
+                cmd,
+                refresh: Some(every),
+            } => Some((name.clone(), RefreshedSecret::new(cmd.clone(), *every))),
+            _ => None,
+        })
         .collect()
 }
 
@@ -128,7 +163,7 @@ fn resolve(spec: &SecretSpec) -> Result<String, ResolveError> {
                     source,
                 })
         }
-        SecretSpec::Cmd { cmd } => resolve_cmd(cmd),
+        SecretSpec::Cmd { cmd, .. } => resolve_cmd(cmd),
         SecretSpec::Keychain { keychain } => {
             keyring::Entry::new(&keychain.service, &keychain.account)
                 .and_then(|entry| entry.get_password())
@@ -142,18 +177,7 @@ fn resolve(spec: &SecretSpec) -> Result<String, ResolveError> {
 }
 
 fn resolve_cmd(cmd: &[String]) -> Result<String, ResolveError> {
-    let (program, args) = cmd.split_first().ok_or_else(|| ResolveError::CmdSpawn {
-        cmd: cmd.to_vec(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty cmd array"),
-    })?;
-    let expanded_args: Vec<PathBuf> = args.iter().map(|a| expand_tilde(a)).collect();
-    let output = Command::new(program)
-        .args(&expanded_args)
-        .output()
-        .map_err(|source| ResolveError::CmdSpawn {
-            cmd: cmd.to_vec(),
-            source,
-        })?;
+    let output = run_cmd(cmd)?;
     if !output.status.success() {
         return Err(ResolveError::CmdFailed {
             cmd: cmd.to_vec(),
@@ -164,6 +188,24 @@ fn resolve_cmd(cmd: &[String]) -> Result<String, ResolveError> {
         .map(|s| trim_trailing_newline(&s).to_string())
         .map_err(|_| ResolveError::CmdNotUtf8 { cmd: cmd.to_vec() })
 }
+
+fn run_cmd(cmd: &[String]) -> Result<std::process::Output, ResolveError> {
+    let (program, args) = cmd.split_first().ok_or_else(|| ResolveError::CmdSpawn {
+        cmd: cmd.to_vec(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty cmd array"),
+    })?;
+    let expanded_args: Vec<PathBuf> = args.iter().map(|a| expand_tilde(a)).collect();
+    Command::new(program)
+        .args(&expanded_args)
+        .output()
+        .map_err(|source| ResolveError::CmdSpawn {
+            cmd: cmd.to_vec(),
+            source,
+        })
+}
+
+mod refreshed;
+pub use refreshed::RefreshedSecret;
 
 fn trim_trailing_newline(s: &str) -> &str {
     s.trim_end_matches(['\n', '\r'])
@@ -194,6 +236,16 @@ mod tests {
         "#;
         let auth = AuthConfig::parse(toml).unwrap();
         assert_eq!(auth.secrets.len(), 4);
+    }
+
+    #[test]
+    fn refresh_must_be_a_duration_and_defers_the_command() {
+        let auth =
+            AuthConfig::parse("[secrets]\na = { cmd = [\"false\"], refresh = \"5m\" }").unwrap();
+        assert!(resolve_all(&auth).is_empty());
+        assert!(refreshed_secrets(&auth).contains_key("a"));
+        let bad = "[secrets]\na = { cmd = [\"false\"], refresh = \"soon\" }";
+        assert!(AuthConfig::parse(bad).is_err());
     }
 
     #[test]
@@ -248,7 +300,7 @@ mod tests {
             "echo".to_string(),
             "cmd-secret".to_string(),
         ];
-        let spec = SecretSpec::Cmd { cmd };
+        let spec = SecretSpec::Cmd { cmd, refresh: None };
         assert_eq!(resolve(&spec).unwrap(), "cmd-secret");
     }
 
@@ -271,7 +323,7 @@ mod tests {
         let tilde_path = format!("~/{filename}");
 
         let cmd = vec!["cat".to_string(), tilde_path];
-        let spec = SecretSpec::Cmd { cmd };
+        let spec = SecretSpec::Cmd { cmd, refresh: None };
         let result = resolve(&spec);
 
         match real_home {
@@ -293,7 +345,7 @@ mod tests {
             "exit".to_string(),
             "1".to_string(),
         ];
-        let spec = SecretSpec::Cmd { cmd };
+        let spec = SecretSpec::Cmd { cmd, refresh: None };
         assert!(matches!(
             resolve(&spec),
             Err(ResolveError::CmdFailed { .. })
@@ -312,6 +364,7 @@ mod tests {
             "bad".to_string(),
             SecretSpec::Cmd {
                 cmd: vec!["false".to_string()],
+                refresh: None,
             },
         );
         let auth = AuthConfig { secrets };
